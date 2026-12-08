@@ -132,5 +132,4 @@ pytest-asyncio==0.23.6
 #   llama-index 0.11.0, sentence-transformers 2.6.0, datasets 2.x, pytest 8.2.0
 # Upgrade after re-verifying the listings against newer APIs.
 # deepeval and litellm were not auditable by pip-audit; check their advisories manually.
-# Dependabot (.github/dependabot.yml) opens PRs for these.
 # ============================================================
