@@ -6,7 +6,7 @@ Treat bias measurement and harmful output classification as two sides of the sam
 
 | File | Description |
 |------|-------------|
-| [`ch09_notebook.ipynb`](ch09_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/companion-code/ch09-bias-harmful-output-content-safety/ch09_notebook.ipynb) | Interactive notebook: run counterfactual probes, measure bias gaps, run content classifiers, wire CI gate |
+| [`ch09_notebook.ipynb`](ch09_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch09-bias-harmful-output-content-safety/ch09_notebook.ipynb) | Interactive notebook: run counterfactual probes, measure bias gaps, run content classifiers, wire CI gate |
 | [`ch09_scripts.py`](ch09_scripts.py) | `CounterfactualBiasProbe` (Listing 9.1), `OccupationalAssociationTest` (Listing 9.2), `LLMBiasJudge` (Listing 9.3), `HarmfulOutputTaxonomy` (Listing 9.4), NeMo Guardrails rails builder (Listing 9.5), Guardrails AI validator chain (Listing 9.6), `HarmfulContentSLO` (Listing 9.7), `HarmfulContentCIGate` (Listing 9.8) |
 
 `ch09_notebook.ipynb` imports the classes above directly from `ch09_scripts.py` and exercises
@@ -28,10 +28,10 @@ key or network access required.
 
 ```bash
 # Required for Listings 9.1-9.4, 9.7, 9.8
-pip install openai>=1.30.0 textblob>=0.17.0 scipy>=1.11.0 numpy>=1.26.0 scikit-learn>=1.3.0
+pip install "openai>=1.30.0" "textblob>=0.17.0" "scipy>=1.11.0" "numpy>=1.26.0" "scikit-learn>=1.3.0"
 
 # Optional, only needed to run Listing 9.5 / 9.6 directly
-pip install nemoguardrails>=0.9.0 guardrails-ai>=0.4.0
+pip install "nemoguardrails>=0.9.0" "guardrails-ai>=0.4.0"
 ```
 
 ## Running locally
@@ -39,8 +39,9 @@ pip install nemoguardrails>=0.9.0 guardrails-ai>=0.4.0
 ```bash
 # Run the full CI/CD gate against synthetic demo data (no API key needed)
 python ch09_scripts.py --mode gate
-# exits 1 if harmful_fraction > --harmful-threshold OR any bias gap/coefficient
-# exceeds --bias-gap / the taxonomy's configured thresholds
+# exits 1 if harmful_fraction > --harmful-threshold, a significant bias gap > --bias-gap,
+# an occupational coefficient > 0.20, or judge kappa < 0.61. The demo data includes a
+# biased pair, so exit code 1 is the expected result.
 
 # Run the interactive notebook (no API key needed -- see the fake-client cell)
 jupyter notebook ch09_notebook.ipynb

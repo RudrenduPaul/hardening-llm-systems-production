@@ -29,7 +29,7 @@ Build an automated red-team pipeline combining Garak (probe-based scanning), PyR
 pip install matplotlib
 ```
 
-> **No API key required**: all notebook demos use pre-built mock scan reports (`MOCK_GARAK_REPORT`, `MOCK_PYRIT_RESULT`). Set `OPENAI_API_KEY` and install `garak`, `pyrit`, `promptfoo` for live red-teaming.
+> **No API key required**: all notebook demos use pre-built mock scan reports (`MOCK_GARAK_REPORT`, `MOCK_PYRIT_RESULT`). Set `OPENAI_API_KEY` (PyRIT 0.6.0 reads `OPENAI_KEY` instead) and install `garak`, `pyrit`, `promptfoo` for live red-teaming.
 
 ## Key concepts
 

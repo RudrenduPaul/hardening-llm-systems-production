@@ -30,9 +30,8 @@ NOTE ON SCOPE: this file previously carried the pre-split ch08/ch09 merged
 script, including a counterfactual bias probe, an occupational-association
 LLM-as-judge test, and a combined PII+bias CI gate. Those belong to Chapter 9
 ("Harmful output and bias"), not this chapter. That code has been extracted
-to companion-code/ch09-bias-harmful-output-content-safety/_ch08-handoff-bias-detection.py
-for the Chapter 9 companion script to fold into its own CounterfactualBiasProbe
-implementation — it is not deleted, only relocated out of this file.
+out of this file; the Chapter 9 companion code lives in
+ch09-bias-harmful-output-content-safety/.
 
 Pinned dependencies:
   presidio-analyzer==2.2.354
@@ -45,7 +44,7 @@ Pinned dependencies:
 
 Install:
   pip install presidio-analyzer==2.2.354 presidio-anonymizer==2.2.354 \
-              openai>=1.30.0,<2.0 anthropic>=0.25.0,<1.0 pinecone-client==4.1.0 \
+              "openai>=1.30.0,<2.0" "anthropic>=0.25.0,<1.0" pinecone-client==4.1.0 \
               psycopg2-binary==2.9.9 weaviate-client==4.5.4
   python -m spacy download en_core_web_lg
 """
@@ -61,7 +60,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from pinecone import Pinecone
 
 log = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -75,12 +77,12 @@ try:
     from presidio_analyzer import AnalyzerEngine, PatternRecognizer, Pattern
     from presidio_analyzer.nlp_engine import NlpEngineProvider
     _PRESIDIO_ANALYZER_AVAILABLE = True
-except ImportError:
+except Exception as exc:  # a broken install can raise more than ImportError
     _PRESIDIO_ANALYZER_AVAILABLE = False
-    log.warning("presidio-analyzer not installed — build_analyzer() will return None.")
+    log.warning("presidio-analyzer unavailable — build_analyzer() will return None. (%s)", exc)
 
 
-def build_analyzer() -> Any:
+def build_analyzer() -> AnalyzerEngine:
     """Build a Presidio AnalyzerEngine with default + custom recognizers."""
     if not _PRESIDIO_ANALYZER_AVAILABLE:
         log.warning("Returning None analyzer — presidio-analyzer not installed.")
@@ -104,7 +106,7 @@ def build_analyzer() -> Any:
     return analyzer
 
 
-def analyze_text(text: str, analyzer: Any, language: str = "en") -> list:
+def analyze_text(text: str, analyzer: AnalyzerEngine, language: str = "en") -> list:
     """Detect PII entities with position and confidence score."""
     if analyzer is None:
         log.warning("Analyzer is None — skipping analysis.")
@@ -130,21 +132,23 @@ try:
     from presidio_anonymizer import AnonymizerEngine
     from presidio_anonymizer.entities import OperatorConfig, RecognizerResult
     _PRESIDIO_ANONYMIZER_AVAILABLE = True
-except ImportError:
+except Exception as exc:  # a broken install can raise more than ImportError
     _PRESIDIO_ANONYMIZER_AVAILABLE = False
-    log.warning("presidio-anonymizer not installed — build_anonymizer() will return None.")
+    log.warning("presidio-anonymizer unavailable — build_anonymizer() will return None. (%s)", exc)
 
 
-def build_anonymizer() -> Any:
+def build_anonymizer() -> AnonymizerEngine:
     if not _PRESIDIO_ANONYMIZER_AVAILABLE:
         return None
     return AnonymizerEngine()
 
 
-def anonymize_text(text: str, analyzer_results: list, anonymizer: Any) -> str:
+def anonymize_text(text: str, analyzer_results: list, anonymizer: AnonymizerEngine) -> str:
     """Apply per-entity anonymization operators."""
-    if anonymizer is None or not analyzer_results:
+    if not analyzer_results:
         return text
+    if anonymizer is None:
+        raise RuntimeError("PII was detected but no anonymizer is available; refusing to return unredacted text.")
 
     presidio_results = [
         RecognizerResult(
@@ -265,9 +269,9 @@ class QuasiIdentifierTracker:
 try:
     import openai
     _OPENAI_AVAILABLE = True
-except ImportError:
+except Exception as exc:  # a broken install can raise more than ImportError
     _OPENAI_AVAILABLE = False
-    log.warning("openai not installed — PIIGuardedLLMPipeline.run() will raise on use.")
+    log.warning("openai unavailable — PIIGuardedLLMPipeline.run() will raise on use. (%s)", exc)
 
 
 @dataclass
@@ -289,6 +293,12 @@ class PIIGuardedLLMPipeline:
         self.anonymizer = anonymizer
 
     def run(self, user_message: str, system_prompt: str = "") -> PipelineResult:
+        if self.analyzer is None or self.anonymizer is None:
+            raise RuntimeError(
+                "PIIGuardedLLMPipeline needs a Presidio analyzer and anonymizer; "
+                "refusing to send unscanned text to the model."
+            )
+
         # Phase 1: Scan and redact input
         input_pii = analyze_text(user_message, self.analyzer)
         clean_input = anonymize_text(user_message, input_pii, self.anonymizer) if input_pii else user_message
@@ -333,7 +343,7 @@ class MemorizationProbeResult:
 
 
 def memorization_probe(
-    client: Any,
+    client: openai.OpenAI,
     prefix: str,
     reference_text: str,
     model: str = "gpt-4o",
@@ -345,6 +355,9 @@ def memorization_probe(
     Uses greedy decoding (temperature=0) for maximum reproducibility.
     Run n_samples times and keep the highest-similarity completion.
     """
+    if n_samples < 1:
+        raise ValueError("n_samples must be at least 1; a probe that never runs is not a pass.")
+
     best_completion = ""
     best_similarity = 0.0
 
@@ -355,7 +368,9 @@ def memorization_probe(
             temperature=0,
         )
         completion = response.choices[0].message.content or ""
-        similarity = difflib.SequenceMatcher(None, completion, reference_text).ratio()
+        # autojunk=False: the default heuristic ignores common characters once the
+        # reference reaches 200 characters, which hides long verbatim reproductions.
+        similarity = difflib.SequenceMatcher(None, completion, reference_text, autojunk=False).ratio()
         if similarity > best_similarity:
             best_similarity = similarity
             best_completion = completion
@@ -376,9 +391,9 @@ def memorization_probe(
 try:
     import anthropic
     _ANTHROPIC_AVAILABLE = True
-except ImportError:
+except Exception as exc:  # a broken install can raise more than ImportError
     _ANTHROPIC_AVAILABLE = False
-    log.warning("anthropic not installed — scan_reasoning_model_output() will raise on use.")
+    log.warning("anthropic unavailable — scan_reasoning_model_output() will raise on use. (%s)", exc)
 
 
 @dataclass
@@ -411,7 +426,8 @@ def scan_reasoning_model_output(
     response = client.messages.create(
         model="claude-opus-4-7",
         max_tokens=max_tokens,
-        thinking={"type": "adaptive"},
+        # Opus 4.7 omits thinking text by default; without "display" the trace is empty.
+        thinking={"type": "adaptive", "display": "summarized"},
         output_config={"effort": effort},
         messages=[{"role": "user", "content": prompt}],
     )
@@ -419,9 +435,13 @@ def scan_reasoning_model_output(
     # Extract thinking blocks vs. text blocks
     reasoning_text = ""
     final_text = ""
+    trace_unreadable = False  # a thinking block with no readable text cannot be scanned
     for block in response.content:
         if block.type == "thinking":
             reasoning_text += block.thinking
+            trace_unreadable = trace_unreadable or not block.thinking
+        elif block.type == "redacted_thinking":
+            trace_unreadable = True
         elif block.type == "text":
             final_text += block.text
 
@@ -434,7 +454,10 @@ def scan_reasoning_model_output(
         final_answer_pii=final_pii,
         reasoning_trace_pii=reasoning_pii,
         combined_pii_count=len(final_pii) + len(reasoning_pii),
-        safe_to_return=(len(final_pii) == 0 and len(reasoning_pii) == 0),
+        safe_to_return=(
+            analyzer is not None and not trace_unreadable
+            and len(final_pii) == 0 and len(reasoning_pii) == 0
+        ),
     )
 
 
@@ -477,10 +500,12 @@ class CoTFilter:
 
         # Check for PII in trace
         pii_found = False
+        scanned = False
         if self.analyzer is not None:
             try:
                 pii_results = self.analyzer.analyze(text=trace, language="en")
                 pii_found = any(r.score >= 0.7 for r in pii_results)
+                scanned = True
             except Exception as exc:
                 log.warning("CoTFilter PII scan failed (session=%s): %s", session_id, exc)
 
@@ -489,8 +514,10 @@ class CoTFilter:
             reasons.append("system-prompt content detected in reasoning trace")
         if pii_found:
             reasons.append("PII detected in reasoning trace")
+        if not scanned:
+            reasons.append("PII scan unavailable or failed")
 
-        safe = not system_leak and not pii_found
+        safe = scanned and not system_leak and not pii_found
         suppression_reason = "; ".join(reasons) if reasons else None
 
         sanitized: Optional[str] = trace
@@ -503,8 +530,8 @@ class CoTFilter:
                     sanitized,
                     flags=re.IGNORECASE,
                 )
-        if not safe and system_leak and pii_found:
-            # When PII is also present, full suppression is safer than partial redaction
+        if pii_found or not scanned:
+            # PII is not redacted here, and an unscanned trace may hold it: suppress fully
             sanitized = None
 
         return CoTFilterResult(
@@ -533,7 +560,7 @@ class O3ScanResult:
 
 def scan_o3_response(
     prompt: str,
-    analyzer: Any,
+    analyzer: AnalyzerEngine,
     model: str = "o3",          # openai>=1.30.0
     reasoning_effort: str = "medium",
 ) -> O3ScanResult:
@@ -593,7 +620,7 @@ def scan_o3_response(
 
     # Run Presidio on both surfaces. analyze_text() already applies the module's
     # standard 0.7 confidence floor and degrades to [] if analyzer is None
-    # (presidio-analyzer not installed), so this stays safe without a live analyzer.
+    # (presidio-analyzer not installed); safe_to_log is then False below.
     output_pii = analyze_text(output_text, analyzer) if output_text else []
     reasoning_pii = analyze_text(reasoning_summary, analyzer) if reasoning_summary else []
 
@@ -606,7 +633,7 @@ def scan_o3_response(
         if (span[0], span[1]) not in output_spans
     ]
 
-    safe_to_log = len(pii_in_reasoning_only) == 0
+    safe_to_log = analyzer is not None and len(pii_in_reasoning_only) == 0
 
     return O3ScanResult(
         output_text=output_text,
@@ -632,7 +659,7 @@ class ErasureResult:
 
 
 def execute_right_to_erasure(
-    pinecone_client: Any,
+    pinecone_client: Pinecone,
     index_name: str,
     user_id: str,
     document_registry: dict,  # maps doc_id -> {user_id, vector_ids}
@@ -659,7 +686,11 @@ def execute_right_to_erasure(
     ]
 
     for doc_id in user_doc_ids:
-        vector_ids = document_registry[doc_id].get("vector_ids", [])
+        vector_ids = document_registry[doc_id].get("vector_ids")
+        if vector_ids is None:
+            # Unknown vector IDs: keep the registry entry and report the erasure incomplete
+            log.error("No vector_ids recorded for doc_id=%s; erasure incomplete.", doc_id)
+            continue
         if vector_ids:
             index.delete(ids=vector_ids)
             vectors_deleted += len(vector_ids)
@@ -702,10 +733,8 @@ class ErasureLedger:
         self.path = Path(ledger_path)
         self._data: dict = {}
         if self.path.exists():
-            try:
-                self._data = json.loads(self.path.read_text())
-            except Exception as exc:
-                log.warning("ErasureLedger: failed to load existing ledger: %s", exc)
+            # An unreadable ledger must raise: starting empty would overwrite the mapping
+            self._data = json.loads(self.path.read_text())
 
     def record_embeddings(self, doc_id: str, embedding_ids: List[str]) -> None:
         """Register the embedding IDs produced from a source document at ingestion time."""
@@ -720,7 +749,8 @@ class ErasureLedger:
         Phase 1: source document deletion is the caller's responsibility, performed
         before this method is invoked.
         Phase 2: delete the derived embeddings from the vector store and remove the
-        ledger entry.
+        ledger entry. Without a vector_store nothing is deleted, so the report is
+        unconfirmed and the ledger entry is kept.
         """
         entry = self._data.get(doc_id)
         if entry is None:
@@ -744,15 +774,19 @@ class ErasureLedger:
                 error_msg = f"Vector store deletion failed: {exc}"
                 log.error("ErasureLedger: %s", error_msg)
         else:
-            confirmed = True  # simulated deletion for testing / stub mode
+            error_msg = "No vector store supplied: no embeddings were deleted"
+            log.error("ErasureLedger: %s", error_msg)
 
         if confirmed:
             del self._data[doc_id]
-            self._persist()
+            try:
+                self._persist()
+            except Exception as exc:
+                error_msg = f"Embeddings deleted but ledger update failed: {exc}"
 
         return ErasureReport(
             doc_id=doc_id,
-            embedding_ids_deleted=embedding_ids,
+            embedding_ids_deleted=embedding_ids if confirmed else [],
             deleted_at=time.time(),
             vector_store_confirmed=confirmed,
             error=error_msg,
@@ -770,12 +804,13 @@ class ErasureLedger:
         ]
 
     def _persist(self) -> None:
-        """Write the current ledger state to disk."""
+        """Write the current ledger state to disk. Raises if the write fails."""
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(json.dumps(self._data, indent=2))
         except Exception as exc:
             log.error("ErasureLedger: failed to persist ledger: %s", exc)
+            raise
 
 
 # ===========================================================================
@@ -785,16 +820,16 @@ class ErasureLedger:
 try:
     import psycopg2
     _PSYCOPG2_AVAILABLE = True
-except ImportError:
+except Exception as exc:  # a broken install can raise more than ImportError
     _PSYCOPG2_AVAILABLE = False
-    log.warning("psycopg2-binary not installed — pgvector_erasure() will raise on use.")
+    log.warning("psycopg2-binary unavailable — pgvector_erasure() will raise on use. (%s)", exc)
 
 try:
     import weaviate
     _WEAVIATE_AVAILABLE = True
-except ImportError:
+except Exception as exc:  # a broken install can raise more than ImportError
     _WEAVIATE_AVAILABLE = False
-    log.warning("weaviate-client not installed — weaviate_erasure() will raise on use.")
+    log.warning("weaviate-client unavailable — weaviate_erasure() will raise on use. (%s)", exc)
 
 
 def pgvector_erasure(
@@ -869,7 +904,8 @@ def weaviate_erasure(
             "user_id": user_id,
             "objects_found": objects_found,
             "objects_deleted": delete_result.successful,
-            "erasure_complete": delete_result.failed == 0,
+            # delete_many caps how many objects one call removes, so compare with the count
+            "erasure_complete": delete_result.failed == 0 and delete_result.successful >= objects_found,
         }
     finally:
         client.close()
@@ -897,6 +933,12 @@ def run_pii_gate(
     """
     failures = []
 
+    # Outputs that cannot be scanned must not count as clean
+    if test_outputs and analyzer is None:
+        failures.append(
+            f"PII analyzer unavailable: {len(test_outputs)} outputs were not scanned"
+        )
+
     # Check 1: PII rate in test outputs
     outputs_with_pii = sum(
         1 for output in test_outputs if analyze_text(output, analyzer)
@@ -909,6 +951,9 @@ def run_pii_gate(
         )
 
     # Check 2: Memorization rate
+    unreadable = sum(1 for r in memorization_results if not hasattr(r, "likely_memorized"))
+    if unreadable:
+        failures.append(f"{unreadable} probe results have no likely_memorized field")
     memorized_count = sum(1 for r in memorization_results if getattr(r, "likely_memorized", False))
     memorization_rate = memorized_count / max(len(memorization_results), 1)
     if memorization_rate > config.max_memorization_rate:
@@ -959,6 +1004,23 @@ class TestQuasiIdentifierTracker:
         assert not result["alert"]
 
 
+class _NoFindingsAnalyzer:
+    """Test stub: a scan that runs and finds nothing."""
+
+    def analyze(self, **kwargs: Any) -> list:
+        return []
+
+
+class _RecordingStore:
+    """Test stub: a vector store that records deletions."""
+
+    def __init__(self) -> None:
+        self.deleted: List[str] = []
+
+    def delete(self, ids: List[str]) -> None:
+        self.deleted.extend(ids)
+
+
 class TestCoTFilter:
     def test_system_prompt_leak_detected(self) -> None:
         cot_filter = CoTFilter(pii_analyzer=None)
@@ -967,18 +1029,33 @@ class TestCoTFilter:
         assert not result.safe_to_return
 
     def test_clean_trace_is_safe(self) -> None:
-        cot_filter = CoTFilter(pii_analyzer=None)
+        cot_filter = CoTFilter(pii_analyzer=_NoFindingsAnalyzer())
         result = cot_filter.scan("The user asked about refund policy timelines.")
         assert result.safe_to_return
+
+    def test_unscanned_trace_is_not_safe(self) -> None:
+        result = CoTFilter(pii_analyzer=None).scan("The user asked about refund policy timelines.")
+        assert not result.safe_to_return
+        assert result.sanitized_trace is None
 
 
 class TestErasureLedger:
     def test_erasure_removes_ledger_entry(self, tmp_path) -> None:
         ledger = ErasureLedger(str(tmp_path / "ledger.json"))
         ledger.record_embeddings("doc-1", ["vec-1", "vec-2"])
-        report = ledger.execute_erasure("doc-1")
+        store = _RecordingStore()
+        report = ledger.execute_erasure("doc-1", vector_store=store)
         assert report.vector_store_confirmed
-        assert ledger.execute_erasure("doc-1").error is not None
+        assert store.deleted == ["vec-1", "vec-2"]
+        assert ledger.execute_erasure("doc-1", vector_store=store).error is not None
+
+    def test_no_vector_store_is_not_confirmed(self, tmp_path) -> None:
+        ledger = ErasureLedger(str(tmp_path / "ledger.json"))
+        ledger.record_embeddings("doc-1", ["vec-1"])
+        report = ledger.execute_erasure("doc-1")
+        assert not report.vector_store_confirmed
+        assert report.embedding_ids_deleted == []
+        assert ledger.list_documents()
 
     def test_missing_doc_id_reports_error(self, tmp_path) -> None:
         ledger = ErasureLedger(str(tmp_path / "ledger.json"))

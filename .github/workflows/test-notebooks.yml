@@ -103,11 +103,17 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           status=0
-          (cd ch01-what-breaks-after-you-ship && python ch01_scripts.py > /dev/null) || { echo 'ch01 demo failed'; status=1; }
-          (cd ch02-detecting-hallucinations && python ch02_scripts.py > /dev/null) || { echo 'ch02 demo failed'; status=1; }
-          (cd ch03-containing-hallucinations-cicd && python ch03_scripts.py > /dev/null) || { echo 'ch03 demo failed'; status=1; }
-          (cd ch04-prompt-injection-defense && python ch04_scripts.py > /dev/null) || { echo 'ch04 demo failed'; status=1; }
-          (cd ch11-hardening-stack-pr-gate && python ch11_scripts.py > /dev/null) || { echo 'ch11 demo failed'; status=1; }
+          (cd ch01-what-breaks-after-you-ship && python ch01_scripts.py < /dev/null > /dev/null) || { echo 'ch01 demo failed'; status=1; }
+          (cd ch02-detecting-hallucinations && python ch02_scripts.py < /dev/null > /dev/null) || { echo 'ch02 demo failed'; status=1; }
+          (cd ch03-containing-hallucinations-cicd && python ch03_scripts.py < /dev/null > /dev/null) || { echo 'ch03 demo failed'; status=1; }
+          (cd ch04-prompt-injection-defense && python ch04_scripts.py < /dev/null > /dev/null) || { echo 'ch04 demo failed'; status=1; }
+          (cd ch05-rag-retrieval-security && python ch05_scripts.py < /dev/null > /dev/null) || { echo 'ch05 demo failed'; status=1; }
+          (cd ch06-red-teaming && python ch06_scripts.py < /dev/null > /dev/null) || { echo 'ch06 demo failed'; status=1; }
+          (cd ch07-autonomous-agents-scope-containment-monitoring && python ch07_scripts.py < /dev/null > /dev/null) || { echo 'ch07 demo failed'; status=1; }
+          (cd ch08-pii-memorization-right-to-erasure && python ch08_scripts.py < /dev/null > /dev/null) || { echo 'ch08 demo failed'; status=1; }
+          (cd ch09-bias-harmful-output-content-safety && python ch09_scripts.py < /dev/null > /dev/null) || { echo 'ch09 demo failed'; status=1; }
+          (cd ch10-eu-ai-act-nist-engineering-artifacts && python ch10_scripts.py < /dev/null > /dev/null) || { echo 'ch10 demo failed'; status=1; }
+          (cd ch11-hardening-stack-pr-gate && python ch11_scripts.py < /dev/null > /dev/null) || { echo 'ch11 demo failed'; status=1; }
           exit $status
 
       - name: Run chapter pytest suites
@@ -116,6 +122,7 @@ jobs:
           python -m pytest ch04-prompt-injection-defense/ch04_injection_tests.py -v --tb=short
           python -m pytest ch05-rag-retrieval-security/ch05_retrieval_security_tests.py -v --tb=short
           python -m pytest ch06-red-teaming/ch06_redteam_ci_tests.py -v --tb=short
+          python -m pytest ch09-bias-harmful-output-content-safety/test_ch09_scripts.py -v --tb=short
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY || 'sk-mock' }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || 'sk-ant-mock' }}

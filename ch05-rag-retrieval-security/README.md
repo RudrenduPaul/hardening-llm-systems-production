@@ -6,7 +6,7 @@ Secure a Retrieval-Augmented Generation pipeline against namespace collision, cr
 
 | File | Description |
 |------|-------------|
-| [`ch05_notebook.ipynb`](ch05_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/companion-code/ch05-rag-retrieval-security/ch05_notebook.ipynb) | Interactive notebook: namespace enforcement, embedding anomaly detection, CUSUM monitoring |
+| [`ch05_notebook.ipynb`](ch05_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch05-rag-retrieval-security/ch05_notebook.ipynb) | Interactive notebook: namespace enforcement, embedding anomaly detection, CUSUM monitoring |
 | [`ch05_scripts.py`](ch05_scripts.py) | `TenantScopedPineconeClient`, `EmbeddingAnomalyDetector`, `DefenseInDepthRetrievalPipeline`, `CUSUMRetrievalAnomalyDetector`, `CUSUMRetrievalMonitor`, `SanitizingDocumentLoader`, `InjectionPatternDetector` (Haystack) |
 
 ## What this chapter builds
@@ -24,7 +24,7 @@ Secure a Retrieval-Augmented Generation pipeline against namespace collision, cr
 ## Prerequisites
 
 ```bash
-pip install "numpy>=1.26.0,<2.0" matplotlib pydantic>=2.0
+pip install "numpy>=1.26.0,<2.0" matplotlib "pydantic>=2.0" pytest langchain-core beautifulsoup4==4.12.3
 ```
 
 > **No live Pinecone required**: all notebook demos use the in-memory `StubPineconeClient`. Set `PINECONE_API_KEY` in `.env` for live execution.

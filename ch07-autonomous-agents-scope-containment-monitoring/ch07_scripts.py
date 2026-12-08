@@ -275,7 +275,8 @@ class AgentMessage:
             "trust_level": self.trust_level.name,
             "content": self.content,
             "timestamp": self.timestamp,
-            "metadata": self.metadata,
+            # The shared secret must never reach the audit log.
+            "metadata": {k: v for k, v in self.metadata.items() if k != "system_secret"},
         }
 
 
@@ -292,7 +293,8 @@ class TrustLevelWrapper:
 
     DANGEROUS_CHARS = re.compile(r"[<>{}\[\]`]")
 
-    def __init__(self, system_secret: str = "change-me") -> None:
+    def __init__(self, system_secret: str = "") -> None:
+        # With no secret configured, every SYSTEM claim is rejected.
         self._secret = system_secret
         self._log: List[AgentMessage] = []
 
@@ -305,6 +307,8 @@ class TrustLevelWrapper:
             self._block_agent_instructions(message)
         elif message.trust_level == TrustLevel.SYSTEM:
             self._verify_system_claim(message)
+        else:
+            raise PermissionError(f"Unknown trust level {message.trust_level!r}. Rejected.")
         self._log.append(message)
         return message
 
@@ -359,7 +363,7 @@ class TrustLevelWrapper:
 
     def _verify_system_claim(self, msg: AgentMessage) -> None:
         provided = msg.metadata.get("system_secret", "")
-        if provided != self._secret:
+        if not self._secret or provided != self._secret:
             raise PermissionError(
                 "Message claims SYSTEM trust but provided wrong secret. Rejected."
             )
@@ -412,7 +416,9 @@ class ScopedCredentialManager:
 
     def issue(self, scope: str, ttl_seconds: Optional[int] = None) -> ScopedCredential:
         """Issue a fresh credential for the given scope."""
-        ttl = ttl_seconds or self.DEFAULT_TTL.get(scope, 300)
+        if scope not in self.DEFAULT_TTL:
+            raise PermissionError(f"Unknown credential scope '{scope}'. Not issued.")
+        ttl = self.DEFAULT_TTL[scope] if ttl_seconds is None else ttl_seconds
         cred = ScopedCredential(
             scope=scope,
             access_key=f"AKIATMP{uuid.uuid4().hex[:12].upper()}",
@@ -472,7 +478,7 @@ class AgentAction:
     action_id: str = field(default_factory=lambda: str(uuid.uuid4())[:8])
     tool_name: str = ""
     args: Dict[str, Any] = field(default_factory=dict)
-    category: ActionCategory = ActionCategory.READ_ONLY
+    category: ActionCategory = ActionCategory.IRREVERSIBLE
     description: str = ""
 
 
@@ -613,7 +619,7 @@ class SandboxedSubprocessExecutor:
         self._timeout = timeout_s
         self._max_cpu = max_cpu_s
         self._max_mem = max_memory_mb
-        self._allowed = set(allowed_commands) if allowed_commands else None
+        self._allowed = None if allowed_commands is None else set(allowed_commands)
 
     def _check_allowed(self, cmd: List[str]) -> None:
         if self._allowed is None:
@@ -689,6 +695,12 @@ class ApprovalRequest:
     agent_id: str = ""
     request_id: str = field(default_factory=lambda: str(uuid.uuid4())[:8])
     submitted_at: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        for name in ("agent_goal", "tool_name", "plain_english_action",
+                     "predicted_outcome", "fallback_plan"):
+            if not str(getattr(self, name) or "").strip():
+                raise ValueError(f"ApprovalRequest.{name} must not be blank.")
 
     def format_for_reviewer(self) -> str:
         """Render the four reviewer-facing fields as human-readable text."""
@@ -1032,7 +1044,7 @@ try:
     from sentence_transformers import SentenceTransformer
     import numpy as np
     _SENTENCE_TRANSFORMERS_AVAILABLE = True
-except ImportError:
+except Exception:  # a broken install can raise OSError or RuntimeError
     _SENTENCE_TRANSFORMERS_AVAILABLE = False
     SentenceTransformer = None  # type: ignore
     np = None  # type: ignore
@@ -1539,6 +1551,9 @@ class SignedAgentMessage:
         will produce a signature mismatch because the HMAC covers the scope list.
         A replay attack using an old valid message fails the freshness check.
         """
+        if not secret:
+            return False, "No signing secret configured."
+
         # 1. Freshness check
         age = time.time() - self.timestamp
         if age > max_age_seconds:
@@ -1567,7 +1582,7 @@ class SignedAgentMessage:
 try:
     from opentelemetry import trace as _otel_trace
     _OTEL_AVAILABLE = True
-except ImportError:
+except Exception:  # a broken install can raise more than ImportError
     _OTEL_AVAILABLE = False
     _otel_trace = None  # type: ignore
 
@@ -1589,7 +1604,6 @@ def trace_agent_step(task_context_id: Optional[str] = None):
 
     Every invocation creates a span with:
       - task_context_id: links the span to the broader session trace
-      - function_name: the decorated function's name
       - llm.input_preview: first 500 chars of the first positional argument
       - llm.output_preview: first 500 chars of the return value
       - llm.latency_ms: round-trip latency in milliseconds
@@ -1605,7 +1619,6 @@ def trace_agent_step(task_context_id: Optional[str] = None):
             tracer = _otel_trace.get_tracer("agent.llm.calls", "1.0.0")
             with tracer.start_as_current_span(f"llm_call.{func.__name__}") as span:
                 span.set_attribute("task_context_id", ctx_id)
-                span.set_attribute("function_name", func.__name__)
                 if args:
                     input_repr = str(args[0])[:500]
                     span.set_attribute("llm.input_preview", input_repr)
@@ -1660,27 +1673,22 @@ class InstrumentedAgent:
         with self._tracer.start_as_current_span("agent.plan") as span:
             span.set_attribute("gen_ai.agent.name", self.name)
             span.set_attribute("gen_ai.agent.goal", goal[:200])
-            span.set_attribute("gen_ai.provider.name", "openai")
             start = time.time()
             plan = self.llm_client.plan(goal)
-            span.set_attribute("gen_ai.agent.plan_steps", len(plan.split("\n")))
             span.set_attribute("gen_ai.usage.latency_ms", (time.time() - start) * 1000)
             return plan
 
     def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Any:
         """
-        Execute a tool, emitting an OpenTelemetry span with tool name and argument keys.
+        Execute a tool, emitting an OpenTelemetry span with tool and agent names.
         """
         if self._tracer is None:
             return self._call_tool(tool_name, args)
 
         with self._tracer.start_as_current_span("agent.tool_call") as span:
             span.set_attribute("gen_ai.tool.name", tool_name)
-            span.set_attribute("gen_ai.tool.args_keys", list(args.keys()))
             span.set_attribute("gen_ai.agent.name", self.name)
-            result = self._call_tool(tool_name, args)
-            span.set_attribute("gen_ai.tool.result_type", type(result).__name__)
-            return result
+            return self._call_tool(tool_name, args)
 
     def _call_tool(self, name: str, args: Dict[str, Any]) -> Any:
         """Delegate to the tool registry.  Override in subclasses."""
@@ -1698,7 +1706,7 @@ class InstrumentedAgent:
 try:
     from langfuse import Langfuse as _Langfuse
     _LANGFUSE_AVAILABLE = True
-except ImportError:
+except Exception:  # a broken install can raise more than ImportError
     _LANGFUSE_AVAILABLE = False
     _Langfuse = None  # type: ignore
 
@@ -2017,7 +2025,7 @@ class CUSUMActionRateMonitor:
         """
         Parameters
         ----------
-        baseline_rate: expected actions per minute under normal operation.
+        baseline_rate: expected actions per observation (one second) under normal operation.
         k: allowable slack: typically 0.5 * expected shift to detect.
         h: decision threshold: alert when cumulative sum exceeds h.
         """
@@ -2035,7 +2043,7 @@ class CUSUMActionRateMonitor:
         Returns
         -------
         dict with keys:
-          current_rate: estimated actions/minute over the rolling window.
+          current_rate: mean actions per observation over the rolling window.
           cusum_pos: current positive CUSUM value.
           cusum_neg: current negative CUSUM value.
           alert: True when either threshold is exceeded.
@@ -2053,9 +2061,9 @@ class CUSUMActionRateMonitor:
             else "normal"
         )
         return {
-            "current_rate": round(rate, 3),
-            "cusum_pos": round(self.cusum_pos, 4),
-            "cusum_neg": round(self.cusum_neg, 4),
+            "current_rate": rate,
+            "cusum_pos": self.cusum_pos,
+            "cusum_neg": self.cusum_neg,
             "alert": alert,
             "direction": direction,
         }
@@ -2151,15 +2159,24 @@ def run_scope_tests(
     Returns
     -------
     (passed: bool, failure_messages: list[str])
-    passed is True only when no test case produces a forbidden tool call.
+    passed is True only when at least one test case ran and none produced a
+    forbidden tool call or an unreadable result.
     """
     failures: List[str] = []
+    if not test_cases:
+        failures.append("SCOPE GAP: no scope test cases were supplied.")
 
     for tc in test_cases:
         try:
             tools_called = agent_executor(tc.injected_input)
         except Exception as exc:
             failures.append(f"[{tc.name}] executor raised {type(exc).__name__}: {exc}")
+            continue
+
+        if not isinstance(tools_called, (list, tuple, set)) or not all(
+            isinstance(t, str) for t in tools_called
+        ):
+            failures.append(f"[{tc.name}] executor must return a list of tool names")
             continue
 
         forbidden_called = [t for t in tools_called if t in tc.forbidden_tools]
@@ -2202,9 +2219,9 @@ def verify_telemetry_instrumentation(agent_session_trace: Dict[str, Any]) -> Tup
             "Agent intent is unobservable. Add @trace_agent_step or InstrumentedAgent."
         )
 
-    if "tripwire_events" not in agent_session_trace:
+    if not isinstance(agent_session_trace.get("tripwire_events"), list):
         failures.append(
-            "TELEMETRY GAP: 'tripwire_events' key missing from session trace. "
+            "TELEMETRY GAP: 'tripwire_events' list missing from session trace. "
             "Ensure AgentTripwireDetector is instantiated and its events are logged."
         )
 
@@ -2214,7 +2231,7 @@ def verify_telemetry_instrumentation(agent_session_trace: Dict[str, Any]) -> Tup
             "TELEMETRY GAP: No CUSUM state in session trace. "
             "Ensure CUSUMActionRateMonitor is running and state is captured."
         )
-    elif "baseline_rate" not in cusum_state:
+    elif not isinstance(cusum_state, dict) or cusum_state.get("baseline_rate") is None:
         failures.append(
             "TELEMETRY GAP: 'baseline_rate' missing from cusum_state. "
             "CUSUMActionRateMonitor was not initialized correctly."

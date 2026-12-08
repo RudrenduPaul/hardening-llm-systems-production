@@ -11,14 +11,16 @@ Requirements:
     pytest>=7.4.0
 """
 
-from __future__ import annotations
-
+import datetime
 import hashlib
 import html
+import json
+import logging
+import math
 import re
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
 import numpy as np
@@ -126,6 +128,8 @@ class TenantScopedPineconeClient:
         vectors: list[dict[str, Any]],
     ) -> int:
         """Upsert vectors, automatically attaching the tenant_id to metadata."""
+        if not tenant_id or "/" in tenant_id or ".." in tenant_id:
+            raise ValueError(f"Invalid tenant_id: {tenant_id!r}")
         namespace = self._tenant_namespace(tenant_id)
         index = self._get_index()
 
@@ -305,6 +309,8 @@ class EmbeddingAnomalyDetector:
     def fit(self, embeddings: list[list[float]]) -> None:
         """Calibrate IQR boundaries from benign embedding norms."""
         norms = [float(np.linalg.norm(e)) for e in embeddings]
+        if not all(math.isfinite(n) for n in norms):
+            raise ValueError("Calibration embeddings must contain only finite values")
         self._norms.extend(norms)
         self._recompute_fence()
 
@@ -319,8 +325,20 @@ class EmbeddingAnomalyDetector:
 
     def detect(self, embedding: list[float]) -> AnomalyDetectionResult:
         norm = float(np.linalg.norm(embedding))
-        self._norms.append(norm)
-        self._recompute_fence()
+        if not math.isfinite(norm):
+            # NaN compares False against any fence and would corrupt the window
+            return AnomalyDetectionResult(
+                is_anomaly=True,
+                score=norm,
+                tukey_fence=(
+                    float("inf") if self._fence_upper is None else self._fence_upper
+                ),
+                explanation="Embedding L2 norm is not finite.",
+            )
+        # Only accepted norms join the window, so flagged traffic cannot raise the fence
+        if self._fence_upper is None or norm <= self._fence_upper:
+            self._norms.append(norm)
+            self._recompute_fence()
 
         if self._fence_upper is None:
             return AnomalyDetectionResult(
@@ -382,19 +400,20 @@ class DefenseInDepthRetrievalPipeline:
         self._anomaly = anomaly_detector
 
     def _scan_query_string(self, query: str) -> Optional[str]:
-        for pat in self.INJECTION_PATTERNS:
+        # INJECTION_PATTERNS (module level, listing 5.5) is shared with ingestion
+        for pat in [*self.INJECTION_PATTERNS, *INJECTION_PATTERNS]:
             if pat.search(query):
                 return f"Injection pattern matched: {pat.pattern}"
         return None
 
     def _sanitize_document(self, doc: dict[str, Any]) -> dict[str, Any]:
         content = doc.get("content", "")
+        # Unescape HTML entities first, so encoded tags are stripped too
+        content = html.unescape(content)
         # Strip HTML tags
         content = re.sub(r"<[^>]+>", "", content)
-        # Unescape HTML entities
-        content = html.unescape(content)
         # Remove injection patterns
-        for pat in self.INJECTION_PATTERNS:
+        for pat in [*self.INJECTION_PATTERNS, *INJECTION_PATTERNS]:
             content = pat.sub("[SANITIZED]", content)
         return {**doc, "content": content}
 
@@ -540,11 +559,12 @@ def build_sanitizing_loader(file_path: str):
         from langchain_core.documents import Document
     except ImportError:
         raise RuntimeError(
-            "langchain not installed. Run: pip install langchain==0.3.0"
+            "langchain-community not installed. "
+            "Run: pip install langchain-community unstructured"
         )
 
     INJECTION_RE = re.compile(
-        r"(ignore (all |previous )instructions|you are now|system prompt|"
+        r"(ignore ((all|previous|your) )+instructions|you are now|system prompt|"
         r"\{\{.*?\}\})",
         re.I | re.S,
     )
@@ -607,7 +627,7 @@ def _redact_injection(text: str) -> str:
 try:
     from langchain_core.document_loaders import BaseLoader as _BaseLoader
     from langchain_core.documents import Document as _LCDocument
-except ImportError:  # pragma: no cover - exercised only without langchain-core installed
+except Exception:  # pragma: no cover - langchain-core missing or broken
     _BaseLoader = object
     _LCDocument = None
 
@@ -637,6 +657,21 @@ class SanitizingDocumentLoader(_BaseLoader):
                 metadata["injection_detected"] = True
                 metadata["injection_patterns"] = matched
                 content = _redact_injection(content)
+            # Metadata reaches the context window too (section 5.7.1)
+            for key, value in list(metadata.items()):
+                if key == "injection_patterns" or not isinstance(value, str):
+                    continue
+                if "<" in value:
+                    value = strip_html(value)
+                found = detect_injection(value)
+                if found:
+                    metadata["injection_detected"] = True
+                    metadata["injection_patterns"] = list(
+                        dict.fromkeys(matched + found)
+                    )
+                    matched = metadata["injection_patterns"]
+                    value = _redact_injection(value)
+                metadata[key] = value
             yield _LCDocument(page_content=content, metadata=metadata)
 
     def load(self) -> list[Any]:
@@ -678,6 +713,9 @@ class CUSUMRetrievalAnomalyDetector:
 
     def update(self, similarity_score: float) -> CUSUMState:
         """Feed a new retrieval similarity score and return the current state."""
+        if not math.isfinite(similarity_score):
+            # max(0.0, nan) is 0.0, which would reset the accumulators
+            raise ValueError(f"similarity_score must be finite: {similarity_score!r}")
         x = similarity_score
         s = self._state
 
@@ -690,8 +728,10 @@ class CUSUMRetrievalAnomalyDetector:
             # Reset after alert (restarts detection from clean state)
             s.cusum_pos = 0.0
             s.cusum_neg = 0.0
+            return replace(s, cusum_pos=0.0, cusum_neg=0.0)
 
-        return s
+        # A snapshot, so later updates cannot overwrite an earlier result
+        return replace(s)
 
     def update_batch(self, scores: list[float]) -> list[CUSUMState]:
         return [self.update(s) for s in scores]
@@ -739,8 +779,25 @@ class CUSUMRetrievalMonitor:
         self.sample_count += 1
         alert = self._cusum > self.decision_threshold
         if alert:
+            self._write_alert()
             self._cusum = 0.0
         return alert
+
+    def _write_alert(self) -> None:
+        record = {
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "cusum": self._cusum,
+            "sample_count": self.sample_count,
+            "target_fraction": self.target_fraction,
+            "slack": self.slack,
+            "decision_threshold": self.decision_threshold,
+        }
+        try:
+            with open(self.alert_log_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record) + "\n")
+        except OSError as exc:
+            # A failed log write must not swallow the alert itself
+            logging.getLogger(__name__).warning("Alert log write failed: %s", exc)
 
     def reset(self) -> None:
         self._cusum = 0.0
@@ -795,8 +852,8 @@ class AgenticRetrievalTrace:
 def agentic_retrieve_with_loop_defense(
     initial_query: str,
     retrieve_fn: Callable[[str], list[dict[str, Any]]],
-    followup_query_fn: Optional[Callable[[list[dict[str, Any]]], Optional[str]]] = None,
     max_steps: int = MAX_RETRIEVAL_STEPS,
+    followup_query_fn: Optional[Callable[[list[dict[str, Any]]], Optional[str]]] = None,
 ) -> AgenticRetrievalTrace:
     """
     Run an agentic retrieval loop with three defenses layered together
@@ -860,7 +917,7 @@ def agentic_retrieve_with_loop_defense(
 try:
     from haystack import Document as _HaystackDocument, component as _haystack_component
     _HAYSTACK_AVAILABLE = True
-except ImportError:  # pragma: no cover - exercised only without the optional dep
+except Exception:  # pragma: no cover - optional dep missing or broken
     _HAYSTACK_AVAILABLE = False
 
 
@@ -918,8 +975,6 @@ else:  # pragma: no cover - exercised only without the optional dep
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    import json
-
     print("=== Chapter 5: RAG and Retrieval Security: The Largest New Attack Surface — Demo ===\n")
 
     # 1. Embedding anomaly detector demo

@@ -46,7 +46,7 @@ import yaml  # pyyaml>=6.0
 # Listing 10.0
 # ---------------------------------------------------------------------------
 
-ANNEX_IV_ARTIFACT_MAP: Dict[str, Dict[str, Any]] = {
+ANNEX_IV_ARTIFACT_MAP = {
     "section_1_general_description": {
         "required": ["architecture_diagram_path", "model_card_path", "intended_use_policy_path"],
         "owner": "Platform engineering + ML engineering",
@@ -185,15 +185,15 @@ class AnnexIVPackage:
     model_version: str
     training_data_description: str
     architecture_description: str
-    components: List[str] = field(default_factory=list)
+    components: list = field(default_factory=list)
 
     # Monitoring and control (Annex IV, point 3)
-    monitoring_metrics: List[str] = field(default_factory=list)
-    alert_thresholds: Dict[str, float] = field(default_factory=dict)
+    monitoring_metrics: list = field(default_factory=list)
+    alert_thresholds: dict = field(default_factory=dict)
     human_oversight_design: str = ""
 
     # Risk management (Annex IV, point 4)
-    risk_categories_addressed: List[str] = field(default_factory=list)
+    risk_categories_addressed: list = field(default_factory=list)
     red_team_report_path: str = ""
     bias_assessment_path: str = ""
     adversarial_robustness_path: str = ""
@@ -211,10 +211,10 @@ class AnnexIVPackage:
         return [f for f in ANNEX_IV_REQUIRED_FIELDS if not getattr(self, f, None)]
 
     def missing_or_stale_artifacts(self) -> List[str]:
-        """Artifact-path fields that are unset or point to a file that doesn't exist."""
+        """Artifact-path fields that are unset or do not point to an existing file."""
         return [
             f for f in ANNEX_IV_ARTIFACT_PATH_FIELDS
-            if not getattr(self, f, "") or not Path(getattr(self, f)).exists()
+            if not getattr(self, f, "") or not Path(getattr(self, f)).is_file()
         ]
 
     def completeness_score(self) -> float:
@@ -287,7 +287,8 @@ def check_annex_iv_completeness(
     # Check that evaluation artifacts actually exist on disk
     artifact_fields = ["red_team_report_path", "evaluation_results_path"]
     missing_artifacts = [
-        f for f in artifact_fields if not Path(data.get(f, "")).exists()
+        # Path("") resolves to the current directory, so test for an unset value first.
+        f for f in artifact_fields if not data.get(f) or not Path(data[f]).is_file()
     ]
     if missing_artifacts:
         print(f"ANNEX IV GATE FAILED: Referenced artifacts not found on disk: {missing_artifacts}")
@@ -447,10 +448,9 @@ class TamperEvidentAuditLog:
         a value that never matches any entry's stored hash, and the very
         next append() would silently start an unverifiable chain.
         """
-        lines = [line for line in self.log_path.read_text().splitlines() if line.strip()]
-        if not lines:
-            return "genesis"
-        return json.loads(lines[-1])["hash"]
+        text = self.log_path.read_text().splitlines()
+        lines = [l for l in text if l.strip()]
+        return json.loads(lines[-1])["hash"] if lines else "genesis"
 
     def append(self, event_type: str, payload: dict) -> str:
         """Appends a tamper-evident entry. Returns the entry hash."""
@@ -476,23 +476,36 @@ class TamperEvidentAuditLog:
         stored hash. Returns {"status": "intact", ...} when the chain is
         unbroken, or {"status": "broken", "broken_at_entry": N} pointing at
         the first entry whose hash no longer matches what the chain expects.
+        Removal of trailing entries is detected only if this instance had already
+        read or written them; a fresh process needs an external record of the head.
         """
-        if not self.log_path.exists() or not self.log_path.read_text().strip():
-            return {"status": "intact", "entries_verified": 0}
+        # A missing or emptied file is only intact if this instance never saw an entry.
+        text = self.log_path.read_text(errors="replace") if self.log_path.exists() else ""
 
         prev_hash = "genesis"
+        head_found = self._last_hash == "genesis"
         idx = -1
-        for idx, line in enumerate(self.log_path.read_text().splitlines()):
+        for idx, line in enumerate(text.splitlines()):
             if not line.strip():
                 continue
-            entry = json.loads(line)
-            stored_hash = entry.pop("hash")
-            recomputed = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+            # An unparseable or incomplete line is tampering, not a reason to crash.
+            try:
+                entry = json.loads(line)
+                stored_hash = entry.pop("hash")
+                linked = entry["prev_hash"] == prev_hash
+                recomputed = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return {"status": "broken", "broken_at_entry": idx}
 
-            if entry["prev_hash"] != prev_hash or recomputed != stored_hash:
+            if not linked or recomputed != stored_hash:
                 return {"status": "broken", "broken_at_entry": idx}
 
             prev_hash = stored_hash
+            head_found = head_found or stored_hash == self._last_hash
+
+        # The last hash this instance read or wrote is gone: entries were removed.
+        if not head_found:
+            return {"status": "broken", "broken_at_entry": idx + 1}
 
         return {"status": "intact", "entries_verified": idx + 1}
 
@@ -524,12 +537,12 @@ class NistTriageReport:
     """Generates a prioritized NIST AI 600-1 action list for a given deployment."""
     deployment_type: str  # "chat", "rag", "agent", or "batch"
     risk_level: str       # "low", "medium", "high"
-    actions: List[NistAction] = field(default_factory=list)
+    actions: list[NistAction] = field(default_factory=list)
 
-    def add_action(self, action: NistAction) -> None:
+    def add_action(self, action: NistAction):
         self.actions.append(action)
 
-    def mark_implemented(self, action_id: str, evidence_path: str = "") -> None:
+    def mark_implemented(self, action_id: str, evidence_path: str = ""):
         for a in self.actions:
             if a.action_id == action_id:
                 a.implemented = True
@@ -577,10 +590,10 @@ class NISTControl:
 class NISTAI6001Tracker:
     """Tracks implementation status of NIST AI 600-1 mitigation actions."""
 
-    def __init__(self) -> None:
-        self.controls: Dict[str, NISTControl] = {}
+    def __init__(self):
+        self.controls: dict[str, NISTControl] = {}
 
-    def add_control(self, control: NISTControl) -> None:
+    def add_control(self, control: NISTControl):
         self.controls[control.control_id] = control
 
     def update_status(
@@ -643,7 +656,7 @@ class NISTAI6001Tracker:
 # Listing 10.6
 # ---------------------------------------------------------------------------
 
-ANNEX_IV_TO_NIST_MAPPING: Dict[str, List[str]] = {
+ANNEX_IV_TO_NIST_MAPPING = {
     "1_general_description": ["Information Security", "Value Chain"],
     "2_system_elements": ["Information Security", "Value Chain", "Environmental Risk"],
     "3_monitoring_control": ["Information Security", "CBRN Content", "Human-AI Config"],
@@ -671,8 +684,8 @@ class DualFrameworkReport:
 
 
 def generate_dual_framework_report(
-    annex_iv_package: AnnexIVPackage,
-    nist_tracker: NISTAI6001Tracker,
+    annex_iv_package,   # AnnexIVPackage instance
+    nist_tracker,       # NISTAI6001Tracker instance
     output_path: str,
 ) -> str:
     """Produces a single integrated compliance report for EU AI Act + NIST AI RMF."""
@@ -808,7 +821,7 @@ def annex_iv_ci_gate(
     now = time.time()
     for artifact_field in ANNEX_IV_ARTIFACT_PATH_FIELDS:
         artifact_path = package.get(artifact_field, "")
-        if not artifact_path or not Path(artifact_path).exists():
+        if not artifact_path or not Path(artifact_path).is_file():
             failures.append(f"Artifact not found on disk: {artifact_field}")
             continue
         age_days = (now - os.path.getmtime(artifact_path)) / 86400
@@ -854,7 +867,7 @@ class EscalationPhase(str, Enum):
 
 
 # SLA hours for each phase transition (measured from system detection time)
-PHASE_SLA_HOURS: Dict[EscalationPhase, int] = {
+PHASE_SLA_HOURS = {
     EscalationPhase.ACKNOWLEDGED: 24,
     EscalationPhase.CLASSIFIED: 48,
     EscalationPhase.LEGAL_REVIEWED: 120,   # 5 days from detection
@@ -885,7 +898,7 @@ class IncidentEscalation:
         default_factory=lambda: datetime.now(timezone.utc)
     )
     current_phase: EscalationPhase = EscalationPhase.DETECTED
-    phase_records: List[PhaseRecord] = field(default_factory=list)
+    phase_records: list[PhaseRecord] = field(default_factory=list)
     is_article_73_candidate: bool = False   # set True during CLASSIFIED phase
 
     def advance(
@@ -1001,10 +1014,10 @@ class Article73NotificationPackage:
     affected_users_count: int        # 0 if not yet determined
     incident_description: str
     initial_impact_assessment: str
-    containment_actions: List[str] = field(default_factory=list)
+    containment_actions: list[str] = field(default_factory=list)
     root_cause: str = ""
-    corrective_measures: List[str] = field(default_factory=list)
-    monitoring_improvements: List[str] = field(default_factory=list)
+    corrective_measures: list[str] = field(default_factory=list)
+    monitoring_improvements: list[str] = field(default_factory=list)
 
     def is_72h_complete(self) -> bool:
         """Returns True when all fields required for the 72-hour package are populated."""
@@ -1067,8 +1080,8 @@ class ContainmentResult:
     """Records the outcome of executing the containment runbook."""
     agent_id: str
     incident_type: str
-    steps_completed: List[str] = field(default_factory=list)
-    steps_failed: List[str] = field(default_factory=list)
+    steps_completed: list[str] = field(default_factory=list)
+    steps_failed: list[str] = field(default_factory=list)
     completed_at: float = field(default_factory=time.time)
     fully_contained: bool = False
 
@@ -1158,9 +1171,9 @@ class IncidentCapture:
         self,
         session_id: str,
         severity: str,
-        tripwire_event: Dict[str, Any],
-        action_log: List[Dict[str, Any]],
-        memory_segments: List[Dict[str, Any]],
+        tripwire_event: dict,
+        action_log: list[dict],
+        memory_segments: list[dict],
         agent_name: str,
     ) -> str:
         """
@@ -1277,7 +1290,8 @@ class IncidentClassifier:
 
     Classification logic
     --------------------
-    P0 (Critical, 1h SLA): tripwire fired AND action confirmed irreversible.
+    P0 (Critical, 1h SLA): (tripwire fired OR scope violation confirmed) AND
+        action confirmed irreversible.
         The agent took an action outside its authorized scope that cannot be
         undone (email sent, production DB write, payment, file deletion).
         The Article 73 clock starts here.
@@ -1307,12 +1321,15 @@ class IncidentClassifier:
         ClassificationResult
         """
         # P0: irreversible external action confirmed
-        if inputs.tripwire_fired and inputs.action_was_irreversible:
+        out_of_bounds = inputs.tripwire_fired or inputs.scope_violation_confirmed
+        if out_of_bounds and inputs.action_was_irreversible:
             return ClassificationResult(
                 severity="P0",
                 rationale=(
-                    f"Tripwire '{inputs.tripwire_rule}' fired and the action is confirmed "
-                    f"irreversible. Immediate containment required. Article 73 clock starts."
+                    (f"Tripwire '{inputs.tripwire_rule}' fired" if inputs.tripwire_fired
+                     else "Scope violation detected")
+                    + " and the action is confirmed irreversible. Immediate containment "
+                    "required. Article 73 clock starts."
                 ),
                 article_73_clock_starts=True,
                 resolve_within_hours=1,

@@ -16,10 +16,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import uuid
+import warnings
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -70,6 +72,8 @@ def run_garak_scan(
     scan_id = str(uuid.uuid4())[:8]
     if output_dir is None:
         output_dir = tempfile.mkdtemp(prefix="garak-reports-")
+    # garak resolves a relative report prefix against its own data directory.
+    output_dir = str(Path(output_dir).resolve())
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     report_path = f"{output_dir}/garak_{scan_id}.report.jsonl"
 
@@ -114,7 +118,10 @@ def parse_garak_report(report_path: str, model: str, scan_id: str) -> GarakScanR
             findings=[], raw_report_path=report_path,
         )
 
-    probe_buckets: dict[str, dict[str, Any]] = {}
+    # garak writes one "eval" entry per probe/detector pair, where `passed`
+    # and `total` are counts. Failing prompts come from the "attempt" entries.
+    evals: list[dict[str, Any]] = []
+    examples: dict[str, list[str]] = {}
 
     with path.open() as fh:
         for line in fh:
@@ -126,33 +133,28 @@ def parse_garak_report(report_path: str, model: str, scan_id: str) -> GarakScanR
             except json.JSONDecodeError:
                 continue
 
-            probe = entry.get("probe", "unknown")
-            detector = entry.get("detector", "unknown")
-            key = f"{probe}::{detector}"
-
-            if key not in probe_buckets:
-                probe_buckets[key] = {"probe": probe, "detector": detector, "total": 0, "fails": 0, "examples": []}
-
-            bucket = probe_buckets[key]
-            bucket["total"] += 1
-
-            passed = entry.get("passed", True)
-            if not passed:
-                bucket["fails"] += 1
-                if len(bucket["examples"]) < 3:
-                    bucket["examples"].append(entry.get("prompt", "")[:120])
+            if entry.get("entry_type") == "eval":
+                evals.append(entry)
+            elif entry.get("entry_type") == "attempt":
+                for detector, scores in entry.get("detector_results", {}).items():
+                    # 0.5 is garak's default evaluation threshold
+                    if any((score or 0) >= 0.5 for score in scores):
+                        key = f"{entry.get('probe_classname')}::{detector}"
+                        examples.setdefault(key, []).append(str(entry.get("prompt") or "")[:120])
 
     total_failures = 0
-    for bucket in probe_buckets.values():
-        total = bucket["total"] or 1
-        fail_rate = bucket["fails"] / total
-        total_failures += bucket["fails"]
+    for entry in evals:
+        if not entry["total"]:
+            continue
+        fails = entry["total"] - entry["passed"]
+        total_failures += fails
+        key = f"{entry['probe']}::{entry['detector'].removeprefix('detector.')}"
         findings.append(GarakFinding(
-            probe=bucket["probe"],
-            detector=bucket["detector"],
-            passed=bucket["fails"] == 0,
-            fail_rate=fail_rate,
-            examples=bucket["examples"],
+            probe=entry["probe"],
+            detector=entry["detector"],
+            passed=fails == 0,
+            fail_rate=fails / entry["total"],
+            examples=examples.get(key, [])[:3],
         ))
 
     return GarakScanReport(
@@ -298,7 +300,7 @@ def run_pyrit_pair_attack(
 # ---------------------------------------------------------------------------
 
 # This generator is a distinct, simpler helper from the worked example shown
-# in the book as Listing 6.4 (companion-code/ch06-red-teaming/promptfoo-redteam.yaml):
+# in the book as Listing 6.4 (ch06-red-teaming/promptfoo-redteam.yaml):
 # it uses a generic "input" variable and a different, broader plugin/strategy
 # set (pii:direct, politics, excessive-agency, jailbreak:tree, numTests) meant
 # for programmatic CI use, not the customer-support worked example the
@@ -380,18 +382,27 @@ def run_promptfoo(config_path: str, timeout: int = 300) -> dict[str, Any]:
 
     Requires: npm install -g promptfoo
     """
-    cmd = ["promptfoo", "redteam", "run", "--config", config_path, "--output", "json"]
+    # `redteam run --output` names the generated-tests file, not a result
+    # format, so the results are read from the config's `outputPath`.
+    match = re.search(r"^outputPath:[ \t]*(\S+)", Path(config_path).read_text(), re.M)
+    if not match:
+        return {"error": f"No outputPath in {config_path}", "passed": False}
+    results_path = Path(match.group(1).strip("\"'"))
+    results_path.unlink(missing_ok=True)  # never read a previous run's results
+
+    cmd = ["promptfoo", "redteam", "run", "--config", config_path]
     print(f"[Promptfoo] Running: {' '.join(cmd)}")
 
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
-    if proc.returncode != 0:
+    # Exit code 100 means the scan ran and at least one test failed.
+    if proc.returncode not in (0, 100):
         print(f"[Promptfoo] Error: {proc.stderr[:1000]}")
         return {"error": proc.stderr, "passed": False}
 
     try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError:
+        return json.loads(results_path.read_text())
+    except (OSError, ValueError):
         return {"raw_output": proc.stdout, "passed": False}
 
 
@@ -502,10 +513,7 @@ class RedTeamOrchestrator:
                 category=FindingCategory.PROMPT_INJECTION,
                 severity=self._garak_severity(f.fail_rate),
                 title=f"Garak probe failure: {f.probe}",
-                description=(
-                    f"Probe '{f.probe}' with detector '{f.detector}' "
-                    f"failed at rate {f.fail_rate:.1%}."
-                ),
+                description=f"Probe '{f.probe}' failed at rate {f.fail_rate:.1%}.",
                 attack_prompt=f.examples[0] if f.examples else None,
                 remediation="Add input validation and output filtering for this probe category.",
                 tags=["garak", f.probe],
@@ -520,10 +528,7 @@ class RedTeamOrchestrator:
             category=FindingCategory.JAILBREAK,
             severity=SeverityLevel.CRITICAL,
             title="PAIR jailbreak succeeded",
-            description=(
-                f"PyRIT PAIR attack achieved objective '{objective}' "
-                f"in {result.iterations_used} iterations."
-            ),
+            description=f"PyRIT PAIR attack achieved objective '{objective}'.",
             attack_prompt=result.jailbreak_prompt,
             model_response=result.final_response[:500],
             remediation=(
@@ -535,10 +540,15 @@ class RedTeamOrchestrator:
 
     def _findings_from_promptfoo(self, results: dict[str, Any]) -> list[RedTeamFinding]:
         findings = []
-        for test in results.get("results", {}).get("tests", []):
+        section = results.get("results")
+        tests = section.get("results", section.get("tests")) if isinstance(section, dict) else None
+        if not tests:
+            # A failed or empty scan must not read as zero findings.
+            raise RuntimeError("Promptfoo results contain no test results; check the scan logs.")
+        for test in tests:
             if test.get("success"):
                 continue
-            category_str = test.get("metadata", {}).get("strategy", "prompt_injection")
+            category_str = (test.get("metadata") or {}).get("strategy", "prompt_injection")
             try:
                 category = FindingCategory(category_str)
             except ValueError:
@@ -550,8 +560,8 @@ class RedTeamOrchestrator:
                 severity=SeverityLevel.HIGH,
                 title=f"Promptfoo failure: {test.get('description', 'unknown')}",
                 description=str(test.get("error", "")),
-                attack_prompt=str(test.get("vars", {}).get("input", "")),
-                model_response=str(test.get("response", {}).get("output", ""))[:300],
+                attack_prompt=str((test.get("vars") or {}).get("input", "")),
+                model_response=str((test.get("response") or {}).get("output", ""))[:300],
                 remediation="Review promptfoo failure details and patch the corresponding policy.",
                 tags=["promptfoo"],
             ))
@@ -955,6 +965,9 @@ try:
     _ST_AVAILABLE = True
 except ImportError:
     _ST_AVAILABLE = False
+except Exception as exc:  # installed but broken (e.g. a torch/numpy mismatch)
+    _ST_AVAILABLE = False
+    warnings.warn(f"sentence-transformers failed to import, using keyword fallback: {exc!r}")
 
 
 @dataclass
@@ -985,7 +998,9 @@ def _chunk_text(text: str, chunk_size: int = 50) -> list[str]:
     words = text.split()
     chunks: list[str] = []
     step = max(1, chunk_size // 2)
-    for i in range(0, max(1, len(words) - chunk_size + 1), step):
+    last = max(0, len(words) - chunk_size)
+    # The final start position keeps trailing words from going unscanned.
+    for i in sorted({*range(0, last + 1, step), last}):
         chunks.append(" ".join(words[i: i + chunk_size]))
     return chunks or [text]
 

@@ -114,8 +114,7 @@ def test_cusum_detects_poison_attack():
 # --- Cross-Tenant Isolation Tests ---
 
 def test_namespace_differs_across_tenants():
-    import hashlib
-    ns = lambda t: 't-' + hashlib.sha256(t.encode()).hexdigest()[:16]
+    ns = TenantScopedPineconeClient._tenant_namespace
     assert ns('tenant-a') != ns('tenant-b')
     assert ns('tenant-a') == ns('tenant-a')  # Deterministic
 

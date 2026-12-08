@@ -6,7 +6,7 @@ Build a PII-guarded LLM pipeline using Microsoft Presidio, a memorization probe 
 
 | File | Description |
 |------|-------------|
-| [`ch08_notebook.ipynb`](ch08_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/companion-code/ch08-pii-memorization-right-to-erasure/ch08_notebook.ipynb) | Interactive notebook: scan and redact PII, run the memorization probe, run the dual-output reasoning-trace scanners, exercise the erasure ledger, run the CI gate |
+| [`ch08_notebook.ipynb`](ch08_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch08-pii-memorization-right-to-erasure/ch08_notebook.ipynb) | Interactive notebook: scan and redact PII, run the memorization probe, run the dual-output reasoning-trace scanners, exercise the erasure ledger, run the CI gate |
 | [`ch08_scripts.py`](ch08_scripts.py) | `build_analyzer` / `analyze_text` (Listing 8.1), `build_anonymizer` / `anonymize_text` (Listing 8.2), `PIIGuardedLLMPipeline` (Listing 8.3), `QuasiIdentifierTracker` (Listing 8.3a), `memorization_probe` (Listing 8.4), `scan_reasoning_model_output` (Listing 8.5), `scan_o3_response` (Listing 8.5a), `CoTFilter` (Listing 8.5b), `execute_right_to_erasure` (Listing 8.6), `pgvector_erasure` / `weaviate_erasure` (Listing 8.6a), `ErasureLedger` (Listing 8.6b), `PIIGateConfig` / `run_pii_gate` (Listing 8.7) |
 
 ## What this chapter builds
@@ -18,7 +18,7 @@ Build a PII-guarded LLM pipeline using Microsoft Presidio, a memorization probe 
 - **`memorization_probe`** (Listing 8.4): Carlini-style extraction probe: greedy decoding (temperature=0), `difflib.SequenceMatcher` similarity, best-of-`n_samples` scoring
 - **`scan_reasoning_model_output`** (Listing 8.5): dual-output PII scanner for Claude extended-thinking responses; scans both the `thinking` block and the final answer independently
 - **`scan_o3_response`** (Listing 8.5a): dual-output PII scanner for OpenAI o3/o4-mini via the responses API; flags PII present in the reasoning summary but not the final output
-- **`CoTFilter`** (Listing 8.5b): scans chain-of-thought traces for system-prompt-leak signals and Presidio PII before the trace reaches the user; returns a sanitized trace or full suppression
+- **`CoTFilter`** (Listing 8.5b): scans chain-of-thought traces for system-prompt-leak signals and Presidio PII before the trace reaches the user; returns a sanitized trace, or suppresses it fully when PII is found or the scan cannot run
 - **`execute_right_to_erasure`** (Listing 8.6): user-scoped Pinecone vector deletion against a `document_registry` mapping, returning an `ErasureResult` audit record
 - **`pgvector_erasure` / `weaviate_erasure`** (Listing 8.6a): right-to-erasure implementations for pgvector (`DELETE ... WHERE user_id`) and Weaviate (`delete_many` with a property filter)
 - **`ErasureLedger`** (Listing 8.6b): JSON-persisted `doc_id -> embedding_ids` ledger implementing the two-phase erasure protocol; `execute_erasure()` returns a GDPR Article 5(2) `ErasureReport`
@@ -28,12 +28,12 @@ Build a PII-guarded LLM pipeline using Microsoft Presidio, a memorization probe 
 
 ```bash
 pip install presidio-analyzer==2.2.354 presidio-anonymizer==2.2.354 \
-            openai>=1.30.0,<2.0 anthropic>=0.25.0,<1.0 pinecone-client==4.1.0 \
+            "openai>=1.30.0,<2.0" "anthropic>=0.25.0,<1.0" pinecone-client==4.1.0 \
             psycopg2-binary==2.9.9 weaviate-client==4.5.4
 python -m spacy download en_core_web_lg    # required for Presidio NER
 ```
 
-> **No API keys required for most demos.** `build_analyzer()` / `build_anonymizer()` degrade to `None` and log a warning if `presidio-analyzer` / `presidio-anonymizer` aren't installed, and `PIIGuardedLLMPipeline` / `memorization_probe` accept any injected client, so the notebook exercises them with a stub client. `scan_reasoning_model_output()` and `scan_o3_response()` instantiate a live `anthropic.Anthropic()` / `openai.OpenAI()` client internally, but the notebook runs those cells against monkeypatched fake clients by default, so no `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is needed to execute them; swap in a live client to hit the live APIs.
+> **No API keys required for most demos.** `build_analyzer()` / `build_anonymizer()` degrade to `None` and log a warning if `presidio-analyzer` / `presidio-anonymizer` aren't installed. Without them the controls fail closed: `PIIGuardedLLMPipeline.run()` raises, the scanners and `CoTFilter` report unsafe, and `run_pii_gate` fails on any non-empty output set. `PIIGuardedLLMPipeline` / `memorization_probe` accept any injected client, so the notebook exercises them with a stub client. `scan_reasoning_model_output()` and `scan_o3_response()` instantiate a live `anthropic.Anthropic()` / `openai.OpenAI()` client internally, but the notebook runs those cells against monkeypatched fake clients by default, so no `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is needed to execute them; swap in a live client to hit the live APIs.
 
 ## Key concepts
 

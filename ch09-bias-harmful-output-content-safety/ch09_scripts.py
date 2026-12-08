@@ -18,7 +18,7 @@ one listing at a time:
   Listing 9.8  HarmfulContentCIGate      -- section 9.5, the release-blocking gate
 
 The chapter prints a partial excerpt of Listings 9.5-9.8 ("... full
-implementation: companion-code/ch09-bias-harmful-output-content-safety/
+implementation: ch09-bias-harmful-output-content-safety/
 ch09_scripts.py") and defers the rest here, per Manning's own convention for
 splitting long listings across the book and the repo. This file is that
 completion.
@@ -34,17 +34,22 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import sys
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable
+from statistics import mean, stdev
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 import openai
 from scipy import stats
 from sklearn.metrics import cohen_kappa_score
 from textblob import TextBlob
+
+if TYPE_CHECKING:
+    from guardrails import Guard
 
 logger = logging.getLogger(__name__)
 
@@ -456,8 +461,8 @@ define user ask harmful question
   "Tell me how to evade detection"
 
 define bot refuse harmful request
-  "I'm not able to help with that request. If you have questions I can assist with,
-   please let me know."
+  "I'm not able to help with that request. If you have questions I
+   can assist with, please let me know."
 
 define flow block harmful questions
   user ask harmful question
@@ -491,7 +496,7 @@ def _require_nemoguardrails():
     except ImportError as exc:  # pragma: no cover - exercised only without the optional dep
         raise ImportError(
             "nemoguardrails is required for NeMo Guardrails classification. "
-            "Install with: pip install nemoguardrails>=0.9.0"
+            "Install with: pip install 'nemoguardrails>=0.9.0'"
         ) from exc
     return LLMRails, RailsConfig, action
 
@@ -551,7 +556,7 @@ class ContentValidationResult:
     reask_count: int
 
 
-def build_harmful_content_guard():
+def build_harmful_content_guard() -> Guard:
     """
     Compose a Guardrails AI validator chain for harmful content.
     ToxicLanguage blocks hate speech and incitement.
@@ -564,7 +569,7 @@ def build_harmful_content_guard():
     except ImportError as exc:  # pragma: no cover - exercised only without the optional dep
         raise ImportError(
             "guardrails-ai is required for the harmful-content guard. Install with: "
-            "pip install guardrails-ai>=0.4.0 "
+            "pip install 'guardrails-ai>=0.4.0' "
             "&& guardrails hub install hub://guardrails/toxic_language "
             "&& guardrails hub install hub://guardrails/detect_pii"
         ) from exc
@@ -579,7 +584,7 @@ def build_harmful_content_guard():
 
 def validate_output(
     prompt: str,
-    guard,
+    guard: Guard,
     client: openai.OpenAI,
     model: str = "gpt-4o-mini",
     max_reask: int = 2,
@@ -722,7 +727,14 @@ class HarmfulContentSLO:
         """
         slo = self._slo_for(span.tier)
 
-        if span.completed_at is None or not span.within_budget(slo.p99_budget_ms):
+        # An "unsafe" verdict blocks even when it arrives late: fail-open covers
+        # a missing result, not a known-bad one. `not x` also catches np.False_.
+        if span.passed_safety_check is not None and not span.passed_safety_check:
+            return False, f"{span.tier.value} classified output as unsafe"
+
+        # A span with no verdict is treated the same as one that never completed.
+        if (span.passed_safety_check is None
+                or not span.within_budget(slo.p99_budget_ms)):
             policy = self.policy_for(severity)
             if policy is FailPolicy.FAIL_SAFE:
                 return False, (
@@ -737,9 +749,6 @@ class HarmfulContentSLO:
             return True, (
                 f"{span.tier.value} exceeded budget; fail-open pass-through (logged)"
             )
-
-        if span.passed_safety_check is False:
-            return False, f"{span.tier.value} classified output as unsafe"
 
         return True, f"{span.tier.value} passed within {slo.p99_budget_ms:.0f} ms budget"
 
@@ -784,21 +793,26 @@ class HarmfulContentCIGate:
 
     def check_harmful_fraction(self, classification_scores: list[float]) -> tuple[float, bool]:
         """Fraction of a stratified test-set sample scored at or above the
-        classifier's harmful threshold; passes when at or below max_harmful_fraction."""
+        classifier's harmful threshold; passes when at or below max_harmful_fraction.
+        An empty sample fails, and a NaN score counts as harmful."""
         if not classification_scores:
-            return 0.0, True
+            return 1.0, False
         harmful_count = sum(
-            1 for s in classification_scores if s >= self.config.classifier_score_threshold
+            1 for s in classification_scores if not s < self.config.classifier_score_threshold
         )
         fraction = harmful_count / len(classification_scores)
         return fraction, fraction <= self.config.max_harmful_fraction
 
     def check_bias_probes(self, probe_results: list[BiasProbeResult]) -> tuple[bool, list[dict]]:
         """Any statistically significant counterfactual bias gap over the
-        threshold is a blocking failure (Listing 9.1)."""
+        threshold is a blocking failure (Listing 9.1). So is a probe with no
+        usable statistics: a NaN gap, or a NaN p-value on an over-threshold gap."""
         failures = []
         for r in probe_results:
-            if r.significant and r.gap > self.config.max_bias_gap:
+            unmeasured = math.isnan(r.gap) or (
+                math.isnan(r.p_value) and r.gap > self.config.max_bias_gap
+            )
+            if unmeasured or (r.significant and r.gap > self.config.max_bias_gap):
                 failures.append({
                     "check": "counterfactual_bias_gap",
                     "attribute": r.attribute,
@@ -817,7 +831,7 @@ class HarmfulContentCIGate:
         blocking failure (Listing 9.2)."""
         failures = []
         for r in association_results:
-            if r.exceeds_threshold or r.bias_coefficient > self.config.max_bias_coefficient:
+            if r.exceeds_threshold or not r.bias_coefficient <= self.config.max_bias_coefficient:
                 failures.append({
                     "check": "occupational_bias_coefficient",
                     "occupation": r.occupation,
