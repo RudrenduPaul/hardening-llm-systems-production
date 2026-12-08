@@ -30,7 +30,6 @@ def main() -> int:
         APPROVED_HASH_PATH.parent.mkdir(parents=True, exist_ok=True)
         APPROVED_HASH_PATH.write_text(current_hash + "\n")
         print(f"INFO: No approved hash found. Wrote initial hash to {APPROVED_HASH_PATH}.")
-        print("Commit this file and re-run the gate to establish the baseline.")
         return 1
 
     approved_hash = APPROVED_HASH_PATH.read_text().strip()

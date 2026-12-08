@@ -6,7 +6,8 @@ Assemble the six hardening layers built across Chapters 2–10 into a single PR-
 
 | File | Description |
 |------|-------------|
-| [`ch11_notebook.ipynb`](ch11_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/companion-code/ch11-hardening-stack-pr-gate/ch11_notebook.ipynb) | Interactive notebook: run each layer of the hardening stack against a demo system, then the full ten-check PR-gate |
+| [`ch11_notebook.ipynb`](ch11_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch11-hardening-stack-pr-gate/ch11_notebook.ipynb) | Interactive notebook: run each layer of the hardening stack against a demo system, then the full ten-check PR-gate |
+| [`litellm_config.yaml`](litellm_config.yaml) | LiteLLM proxy config from Listing 11.3 |
 | [`ch11_scripts.py`](ch11_scripts.py) | `PRHardeningGate`, `CIHardeningOrchestrator`, `StackLatencyProfiler`, `StackLatencyBudget`, `RoutingPolicy`, reference-stack builders, `generate_migration_plan` |
 
 ## What this chapter builds
@@ -28,17 +29,17 @@ Assemble the six hardening layers built across Chapters 2–10 into a single PR-
 
 ```bash
 pip install pyyaml
-# Optional, per layer (graceful fallback via stub results if missing):
+# Optional, per layer (the CI orchestrator and PR-gate treat a missing eval tool as FAIL):
 pip install nemoguardrails==0.12.0 guardrails-ai==0.6.8 litellm==1.72.6 \
             opentelemetry-sdk==1.24.0 opentelemetry-exporter-otlp==1.24.0 \
             langfuse==2.28.0 deepeval==0.21.71 garak==0.11.0 \
             presidio-analyzer==2.2.354 presidio-anonymizer==2.2.354 \
             langchain==0.3.27 langchain-openai==0.2.0 \
             llama-index==0.14.24 pinecone-client==4.1.0 \
-            langgraph==0.2.22 fastapi>=0.110.0
+            langgraph==0.2.22 "fastapi>=0.110.0"
 ```
 
-> **No API key required for the demo**: `python3 ch11_scripts.py` runs end-to-end against stub/synthetic data when an optional dependency (deepeval, Garak, Presidio, and so on) isn't installed. Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `LANGFUSE_*` keys for live execution against a production model and Langfuse project.
+> **No API key required for the demo**: `python3 ch11_scripts.py` runs end-to-end against stub/synthetic data when an optional dependency (deepeval, Garak, Presidio, and so on) isn't installed. The demo opts into stubs with `CIHardeningOrchestrator(allow_stubs=True)`; the default is `False`, so keep it that way in CI. Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `LANGFUSE_*` keys for live execution against a production model and Langfuse project.
 
 ## Key concepts
 

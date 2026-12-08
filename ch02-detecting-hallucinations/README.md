@@ -6,25 +6,25 @@ Build a production hallucination detection pipeline that combines deepeval's `Ha
 
 | File | Description |
 |------|-------------|
-| [`ch02_notebook.ipynb`](ch02_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/companion-code/ch02-detecting-hallucinations/ch02_notebook.ipynb) | Interactive notebook: run hallucination metrics, visualize score distributions, compute kappa |
-| [`ch02_scripts.py`](ch02_scripts.py) | `HallucinationMetric`, `RAGASPipeline`, `CombinedHallucinationScorer` |
+| [`ch02_notebook.ipynb`](ch02_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch02-detecting-hallucinations/ch02_notebook.ipynb) | Interactive notebook: run hallucination metrics, visualize score distributions, compute kappa |
+| [`ch02_scripts.py`](ch02_scripts.py) | `HallucinationScorer`, `HallucinationMetric`, `RAGASPipeline`, `CombinedHallucinationScorer`, `HallucinationGate` |
 
 ## What this chapter builds
 
-- **HallucinationMetric**: thin wrapper around deepeval with normalized interface
+- **HallucinationScorer**: thin wrapper around deepeval with normalized interface (`HallucinationMetric` adapts it for batch use)
 - **RAGASPipeline**: sentence-level claim decomposition and entailment checking
 - **CombinedHallucinationScorer**: ensemble averaging with configurable weights
 - **Inter-rater reliability**: Cohen's kappa validates metric agreement before deploying
 - **Statistical power analysis**: minimum sample size calculator for hallucination regression suites
-- **Score distribution visualization**: histogram + violin plots for production dashboards
+- **Score distribution visualization**: histograms for production dashboards
 
 ## Prerequisites
 
 ```bash
-pip install deepeval ragas scikit-learn scipy
+pip install -r ../requirements.txt
 ```
 
-> **No API key required for the notebook demo**: all examples use mock scorers that simulate realistic score distributions.
+> **No API key required for the notebook demo**: when a package or `OPENAI_API_KEY` is unavailable, the examples fall back to mock scorers, whose results are not model evaluations. With both present, the scoring cells call the OpenAI API and incur cost.
 
 ## Key concepts
 

@@ -1,0 +1,40 @@
+# litellm_config.yaml -- place alongside your deployment
+model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: os.environ/OPENAI_API_KEY
+      max_retries: 3
+      timeout: 30
+
+  - model_name: claude-3-5-sonnet
+    litellm_params:
+      model: anthropic/claude-3-5-sonnet-20241022
+      api_key: os.environ/ANTHROPIC_API_KEY
+      max_retries: 3
+      timeout: 30
+
+  - model_name: gpt-4o-mini
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: os.environ/OPENAI_API_KEY
+      max_retries: 3
+      timeout: 15
+
+router_settings:
+  routing_strategy: latency-based-routing
+  num_retries: 3
+  retry_after: 5
+  fallbacks:
+    - {"gpt-4o": ["claude-3-5-sonnet"]}
+    - {"claude-3-5-sonnet": ["gpt-4o-mini"]}
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL  # Postgres for usage tracking
+  store_model_in_db: true
+
+litellm_settings:
+  success_callback: ["langfuse"]
+  failure_callback: ["langfuse"]
+  set_verbose: false

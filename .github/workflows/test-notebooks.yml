@@ -1,6 +1,7 @@
 name: Companion Code Freshness Check
 
 on:
+  workflow_dispatch:
   schedule:
     # Every Sunday at 06:00 UTC
     - cron: "0 6 * * 0"
@@ -9,11 +10,13 @@ on:
     paths:
       - "ch*/**"
       - "requirements.txt"
+      - "constraints.txt"
       - ".github/workflows/test-notebooks.yml"
   pull_request:
     paths:
       - "ch*/**"
       - "requirements.txt"
+      - "constraints.txt"
       - ".github/workflows/test-notebooks.yml"
 
 permissions:
@@ -37,47 +40,74 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            constraints.txt
 
       - name: Install dependencies
+        id: install
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt -c constraints.txt
           python -m spacy download en_core_web_lg
 
       - name: Smoke-test ch01 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch01-what-breaks-after-you-ship'); import ch01_scripts; print('ch01 OK')"
 
       - name: Smoke-test ch02 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch02-detecting-hallucinations'); import ch02_scripts; print('ch02 OK')"
 
       - name: Smoke-test ch03 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch03-containing-hallucinations-cicd'); import ch03_scripts; print('ch03 OK')"
 
       - name: Smoke-test ch04 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch04-prompt-injection-defense'); import ch04_scripts; print('ch04 OK')"
 
       - name: Smoke-test ch05 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch05-rag-retrieval-security'); import ch05_scripts; print('ch05 OK')"
 
       - name: Smoke-test ch06 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch06-red-teaming'); import ch06_scripts; print('ch06 OK')"
 
       - name: Smoke-test ch07 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch07-autonomous-agents-scope-containment-monitoring'); import ch07_scripts; print('ch07 OK')"
 
       - name: Smoke-test ch08 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch08-pii-memorization-right-to-erasure'); import ch08_scripts; print('ch08 OK')"
 
       - name: Smoke-test ch09 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch09-bias-harmful-output-content-safety'); import ch09_scripts; print('ch09 OK')"
 
       - name: Smoke-test ch10 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch10-eu-ai-act-nist-engineering-artifacts'); import ch10_scripts; print('ch10 OK')"
 
       - name: Smoke-test ch11 imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch11-hardening-stack-pr-gate'); import ch11_scripts; print('ch11 OK')"
 
+      - name: Run chapter demos offline
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          status=0
+          (cd ch01-what-breaks-after-you-ship && python ch01_scripts.py > /dev/null) || { echo 'ch01 demo failed'; status=1; }
+          (cd ch02-detecting-hallucinations && python ch02_scripts.py > /dev/null) || { echo 'ch02 demo failed'; status=1; }
+          (cd ch03-containing-hallucinations-cicd && python ch03_scripts.py > /dev/null) || { echo 'ch03 demo failed'; status=1; }
+          (cd ch04-prompt-injection-defense && python ch04_scripts.py > /dev/null) || { echo 'ch04 demo failed'; status=1; }
+          (cd ch11-hardening-stack-pr-gate && python ch11_scripts.py > /dev/null) || { echo 'ch11 demo failed'; status=1; }
+          exit $status
+
       - name: Run chapter pytest suites
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           python -m pytest ch04-prompt-injection-defense/ch04_injection_tests.py -v --tb=short
           python -m pytest ch05-rag-retrieval-security/ch05_retrieval_security_tests.py -v --tb=short
@@ -87,4 +117,5 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || 'sk-ant-mock' }}
 
       - name: Check requirements are still installable at pinned versions
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pip check

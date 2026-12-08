@@ -56,7 +56,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 # ---------------------------------------------------------------------------
 # Optional imports — system stays importable without the ML stack
@@ -75,7 +75,7 @@ except ImportError:
     _PYDANTIC_AVAILABLE = False
 
 try:
-    from scipy.stats import norm as _scipy_norm
+    from scipy.stats import norm
     _SCIPY_AVAILABLE = True
 except ImportError:
     _SCIPY_AVAILABLE = False
@@ -349,11 +349,10 @@ class HallucinationCIGate:
        GateConfig instead of being scattered across call sites.
     2. The re-run policy (section 3.7.2) — LLM-as-judge evaluation isn't
        deterministic, so a single failing run doesn't block the merge on
-       its own. If the first run fails, the gate re-runs on a fresh sample
-       slice up to `config.max_reruns` additional times, and requires
-       `config.rerun_pass_count` passes out of the attempts made before
-       blocking. This is the same flaky-test-handling pattern CI systems
-       apply to non-deterministic test suites.
+       its own. The gate runs up to `config.max_reruns + 1` attempts, each
+       on a fresh sample slice, and requires `config.rerun_pass_count`
+       passes. When that count is 2 or more, a second attempt runs even if
+       the first one passed.
     3. Baseline drift detection (section 3.7.3) — the gate persists the
        hallucination rate from the most recent full run to `baseline_file`
        and flags a shift bigger than `baseline_drift_threshold` as a
@@ -462,7 +461,8 @@ class HallucinationCIGate:
         Runs up to `max_reruns + 1` total attempts. Stops early once the
         pass/fail outcome is mathematically decided (either enough passes
         to clear `rerun_pass_count`, or too few attempts remain to reach
-        it), so a clean first-run pass doesn't burn extra API calls.
+        it). With the defaults, a change that passes every run takes two
+        attempts.
         """
         total_attempts = self.config.max_reruns + 1
         attempts: list[RerunAttempt] = []
@@ -575,7 +575,7 @@ class HallucinationCIGate:
                 f"{result.baseline_drift_amount:+.4f} vs. stored baseline "
                 f"(threshold {self.config.baseline_drift_threshold})."
             )
-            print("  Recalibrate the threshold; do not treat this as a PR rejection.")
+            print("  Pin the previous model snapshot or evaluate the new one as a candidate.")
         if result.warning:
             print(f"\n  NOTE: {result.warning}")
         print()
@@ -632,8 +632,8 @@ def evaluate_prompt_version(
     system_prompt: str,
     golden_examples: list[dict],
     threshold: float = 0.5,
-    completion_fn: Optional[Callable] = None,
-    scorer: Optional[Callable] = None,
+    completion_fn=None,
+    scorer=None,
 ) -> dict:
     """
     Evaluate a system prompt version against the golden dataset (section 3.2.1).
@@ -655,21 +655,15 @@ def evaluate_prompt_version(
         Max acceptable mean hallucination score. Default 0.5.
     completion_fn : callable, optional
         Function (question, system_prompt, model, temperature) -> str.
-        If None, uses the OpenAI API when `OPENAI_API_KEY` is set, else
-        `_mock_completion` — the same fallback `SelfConsistencyChecker` uses.
+        If None, uses `_mock_completion`, even when `OPENAI_API_KEY` is set.
+        Pass a client function to evaluate a live model.
     scorer : callable, optional
         Function (question, answer, context) -> float, hallucination-rate
         direction (0 = grounded, 1 = hallucinated). If None, uses
         `HallucinationCIGate._mock_hallucination_rate_scorer`. Replace with
         the `CombinedHallucinationScorer` from chapter 2 for production use.
     """
-    import os
-    if completion_fn is not None:
-        fn = completion_fn
-    elif _OPENAI_AVAILABLE and os.environ.get("OPENAI_API_KEY"):
-        fn = _openai_completion
-    else:
-        fn = _mock_completion
+    fn = completion_fn or _mock_completion
     score_fn = scorer or HallucinationCIGate._mock_hallucination_rate_scorer
 
     scores = []
@@ -716,7 +710,7 @@ EXAMPLES = [
         "expected_before_behavior": "May hallucinate a 60-day defective-item "
                                     "policy that does not exist.",
         "expected_after_behavior": "States the 90-day defective-item window "
-                                   "explicitly from the policy.",
+                                   "from the policy.",
     },
     {
         "query": "What is your holiday return extension policy?",
@@ -784,7 +778,7 @@ class SelfConsistencyChecker:
         min_agreement: float = 0.6,
         model: str = "gpt-4o-mini",
         temperature: float = 0.8,
-    ) -> None:
+    ):
         self.n_samples = n_samples
         self.min_agreement = min_agreement
         self.model = model
@@ -966,15 +960,12 @@ class ClaimDecompositionPipeline:
     SYSTEM_PROMPT = textwrap.dedent("""
         You are a claim extraction assistant. Given a passage, extract each
         factual claim as a single, self-contained, atomic sentence.
-        Return ONLY a JSON array of strings, one string per claim.
-        Example output: ["Paris is the capital of France.", "Paris is on the Seine river."]
+        Return ONLY a JSON object with a "claims" key holding an array of strings,
+        one string per claim.
+        Example output: {"claims": ["Paris is the capital of France.", "Paris is on the Seine river."]}
     """).strip()
 
-    def __init__(
-        self,
-        model: str = "gpt-4o-mini",
-        score_claims: bool = True,
-    ) -> None:
+    def __init__(self, model: str = "gpt-4o-mini", score_claims: bool = True):
         self.model = model
         self.score_claims = score_claims
 
@@ -1067,10 +1058,11 @@ class ClaimDecompositionPipeline:
         # Handle both {"claims": [...]} and direct [...]
         if isinstance(parsed, list):
             return parsed
-        for key in ("claims", "sentences", "facts"):
-            if key in parsed and isinstance(parsed[key], list):
-                return parsed[key]
-        return list(parsed.values())[0] if parsed else []
+        if isinstance(parsed, dict):
+            for key in ("claims", "sentences", "facts"):
+                if isinstance(parsed.get(key), list):
+                    return parsed[key]
+        raise ValueError("Claim extraction reply did not contain a list of claims.")
 
     @staticmethod
     def _sentence_split_extract(answer: str) -> list[str]:
@@ -1117,7 +1109,7 @@ class ShadowReport:
     # ("promote", "hold")`) and would never match against the descriptive
     # string.
     recommendation_code: str
-    comparisons: list[ShadowComparison] = field(default_factory=list)
+    comparisons: list = field(default_factory=list)
 
 
 class ShadowTrafficHarness:
@@ -1157,7 +1149,7 @@ class ShadowTrafficHarness:
         scorer_fn: Optional[Callable] = None,
         min_improvement: float = 0.02,
         max_regression: float = -0.05,
-    ) -> None:
+    ):
         self.production_fn = production_fn or _mock_model_a
         self.candidate_fn = candidate_fn or _mock_model_b
         self.scorer_fn = scorer_fn or _jaccard_score
@@ -1184,6 +1176,8 @@ class ShadowTrafficHarness:
         -------
         ShadowReport with per-request comparisons and aggregate stats.
         """
+        if not traffic_logs:
+            raise ValueError("traffic_logs is empty: no requests to shadow.")
         sample_size = max(1, int(len(traffic_logs) * sample_pct))
         sampled = random.sample(traffic_logs, sample_size)
 
@@ -1340,8 +1334,8 @@ def canary_window_sizing(
     p2 = baseline_rate + detectable_shift
     p_pooled = (p1 + p2) / 2
 
-    z_alpha = _scipy_norm.ppf(1 - alpha / 2)
-    z_power = _scipy_norm.ppf(power)
+    z_alpha = norm.ppf(1 - alpha / 2)
+    z_power = norm.ppf(power)
 
     numerator = (
         z_alpha * math.sqrt(2 * p_pooled * (1 - p_pooled))
@@ -1366,11 +1360,11 @@ def canary_window_sizing(
 
 GITHUB_ACTIONS_YAML = """\
 # .github/workflows/hallucination-gate.yml
-# Chapter 3 — Hardening LLM Systems in Production
+# Chapter 3: Hardening LLM Systems in Production
 # Hallucination CI gate: fails the build if mean faithfulness < threshold.
-# Scope matches manuscript Listing 3.1 exactly: PR-to-main only, and only
+# Scope matches manuscript Listing 3.1: PR-to-main only, and only
 # when a change could plausibly move the hallucination rate (src/, prompts/,
-# or config/ changed) — not on every PR to every branch.
+# or config/ changed), not on every PR to every branch.
 
 name: Hallucination Rate Gate
 
@@ -1407,9 +1401,13 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install deepeval==0.21.71 ragas==0.2.15 \\
-                      scikit-learn>=1.3.0 scipy>=1.11.0 openai>=1.0.0
+                      "scikit-learn>=1.3.0" "scipy>=1.11.0" "openai>=1.0.0"
 
       - name: Run hallucination gate
+        # Paths follow the companion repo layout. test_suite.json is a small
+        # static sample scored by the mock scorer: replace both before relying
+        # on this check. In your own repo, adjust or drop working-directory.
+        working-directory: ch03-containing-hallucinations-cicd
         run: |
           python ch03_scripts.py --gate \\
             --threshold ${{ env.HALLUCINATION_THRESHOLD }} \\
@@ -1422,14 +1420,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: hallucination-gate-report
-          path: gate_report.json
+          path: ch03-containing-hallucinations-cicd/gate_report.json
           retention-days: 30
 """
 
 
 def print_github_actions_yaml() -> None:
     print("\n" + "=" * 60)
-    print("  GITHUB ACTIONS YAML — Hallucination Gate")
+    print("  GITHUB ACTIONS YAML: Hallucination Gate")
     print("=" * 60)
     print(GITHUB_ACTIONS_YAML)
 
@@ -1575,7 +1573,9 @@ def main() -> None:
 
     if args.gate or run_all:
         print("\n--- CI Gate Demo ---")
-        gate = HallucinationCheckGate(threshold=args.threshold, exit_on_fail=False)
+        # --gate is the CI path and must exit 1 on failure; the run-all demo
+        # (no flags) reports the result and keeps going.
+        gate = HallucinationCheckGate(threshold=args.threshold, exit_on_fail=args.gate)
 
         suite = DEMO_TEST_SUITE
         if args.suite:
@@ -1596,6 +1596,7 @@ def main() -> None:
                 fh, indent=2,
             )
         print("  gate_report.json written.")
+        gate.enforce(result)
 
     if args.ci_gate or run_all:
         print("\n--- Full CI/CD Gate Demo (Listing 3.7) ---")
@@ -1624,7 +1625,8 @@ def main() -> None:
         pipeline = ClaimDecompositionPipeline(score_claims=True)
         answer = (
             "The Eiffel Tower was built by Gustave Eiffel in 1887. "
-            "It stands 330 meters tall and is located in Berlin."
+            "It stands 330 meters tall. "
+            "Berlin officials repainted it bright green last year."
         )
         context = [
             "The Eiffel Tower was constructed between 1887 and 1889.",
@@ -1639,6 +1641,7 @@ def main() -> None:
         for i, claim in enumerate(result.claims, 1):
             status = "SUPPORTED" if claim.supported else "UNSUPPORTED"
             print(f"    [{i}] [{status}] {claim.claim}")
+        print("  Note: token overlap can mark a contradiction as supported if it shares words.")
 
     if args.shadow or run_all:
         print("\n--- Shadow Traffic Demo ---")

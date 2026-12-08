@@ -1,0 +1,20 @@
+[
+  {
+    "request_id": "sample-001",
+    "question": "What is the capital of France?",
+    "answer": "Paris is the capital of France.",
+    "context": ["Paris is the capital of France."]
+  },
+  {
+    "request_id": "sample-002",
+    "question": "How long is the return window?",
+    "answer": "Returns are accepted within 30 days of purchase.",
+    "context": ["Returns are accepted within 30 days of purchase."]
+  },
+  {
+    "request_id": "sample-003",
+    "question": "How long is the return window for defective items?",
+    "answer": "Defective items may be returned within 90 days with proof of defect.",
+    "context": ["Defective items may be returned within 90 days with proof of defect."]
+  }
+]

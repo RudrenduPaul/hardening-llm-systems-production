@@ -19,6 +19,7 @@ Usage:
     python ch01_scripts.py
     python ch01_scripts.py --interactive
     python ch01_scripts.py --export report.json
+    python ch01_scripts.py --scan requirements.txt   (needs requests; reads NVD_API_KEY)
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import json
 import sys
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 
 # ---------------------------------------------------------------------------
@@ -108,29 +109,29 @@ _VECTOR_PREFIX: dict[str, str] = {
 }
 
 _RATIONALE: dict[str, str] = {
-    "HC1": "Without an automated gate, hallucination regressions ship silently.",
-    "HC2": "Ungrounded procedural claims are exactly the failure that produced the Moffatt v. Air Canada ruling.",
-    "HC3": "A metric nobody blocks on is a dashboard, not a control.",
-    "HC4": "Pre-launch evaluation catches nothing that appears only under real production traffic.",
-    "HC5": "Detecting a spike without a rehearsed rollback path costs the response time that matters most.",
+    "HC1": "Without an automated gate, hallucination regressions ship.",
+    "HC2": "An ungrounded procedural claim is the failure that produced the Moffatt v. Air Canada ruling.",
+    "HC3": "A metric that does not actively block deployments functions as a dashboard rather than a true operational control.",
+    "HC4": "Pre-launch evaluation misses failures that appear only under production traffic.",
+    "HC5": "Detecting a spike without a rehearsed rollback path costs you the response time that matters most.",
     "AH1": "Prompt injection techniques evolve continuously; a scan older than a quarter is stale evidence.",
-    "AH2": "EchoLeak's blast radius was every document Copilot could read, not just the one email it processed.",
+    "AH2": "EchoLeak's blast radius was every document Copilot could read, rather than just the one email it processed.",
     "AH3": "Without an output filter, a successful injection has an unobstructed path out.",
     "AH4": "Detection at the request boundary catches attempts that privilege separation alone does not stop.",
     "AH5": "Automated scanners miss the novel attack patterns that a structured manual review catches.",
-    "AS1": "System-prompt-only scope is advisory; the execution layer is the only enforcement with physical authority.",
+    "AS1": "System-prompt-only scope is advisory; only the execution layer has physical authority.",
     "AS2": "Excess privilege turns a single bad tool call into a system-wide incident.",
-    "AS3": "Persistent memory that carries authority lets one session's compromise propagate into future sessions.",
+    "AS3": "Persistent memory carrying unvalidated authority lets a single-session compromise propagate into future interactions.",
     "AS4": "Without a tripwire, an agent's out-of-scope action sequence completes before anyone notices.",
-    "AS5": "A generic incident playbook doesn't cover the specific containment steps an agent-scope violation needs.",
-    "DL1": "PII that enters the context window can be reflected back in outputs or logged downstream.",
-    "DL2": "Models can surface PII that never appeared in the current input, drawn from training data or retrieved context.",
-    "DL3": "An unauthenticated retrieval store is the exact failure that produced the DeepSeek exposure.",
-    "DL4": "A deletion request you cannot fulfill is a compliance failure, not just an engineering gap.",
-    "DL5": "Interaction logs accumulate the same sensitive content the DeepSeek exposure leaked, and rarely get the same scrutiny as the primary application database.",
+    "AS5": "A generic incident playbook doesn't cover the containment steps an agent-scope violation needs.",
+    "DL1": "PII that enters the context window can be reflected in outputs or logged downstream.",
+    "DL2": "Models can surface PII drawn from training data or retrieved context that never appeared in the current input.",
+    "DL3": "An unauthenticated data store holding LLM interactions produced the DeepSeek exposure.",
+    "DL4": "A deletion request you cannot fulfill is a compliance failure rather than just an engineering gap.",
+    "DL5": "Interaction logs accumulate the same sensitive content the DeepSeek exposure leaked and rarely get the same scrutiny as the primary application database.",
     "CR1": "Every other compliance obligation follows from the risk-tier classification.",
-    "CR2": "The technical file is what a regulator requests first after an incident, not something to assemble after the fact.",
-    "CR3": "The 15-day window starts at detection, not at documentation; a slow detection pipeline consumes the window before the compliance team sees the incident.",
+    "CR2": "The technical file is what a regulator requests first after an incident, rather than something to assemble after the fact.",
+    "CR3": "The 15-day window starts at detection, not documentation; a slow detection pipeline can consume the window before the compliance team sees the incident.",
     "CR4": "Without a mapping, you cannot show a reviewer which control addresses which framework requirement.",
     "CR5": "A documentation package that isn't enforced in CI/CD drifts out of date the first time a control changes.",
 }
@@ -235,6 +236,8 @@ class HardeningReport:
 
     def answer(self, question_id: str, response: bool) -> None:
         """Record a yes/no answer for a question ID (e.g. 'HC1', 'AH3')."""
+        if not isinstance(response, bool):
+            raise TypeError(f"Answer for '{question_id}' must be a bool, got {type(response).__name__}.")
         valid_ids = {q["id"] for q in DIAGNOSTIC_QUESTIONS}
         if question_id not in valid_ids:
             raise ValueError(f"Unknown question ID '{question_id}'. Valid IDs: {sorted(valid_ids)}")
@@ -278,6 +281,7 @@ class HardeningReport:
         Raises
         ------
         ValueError if any key in `answers` is not a valid question ID.
+        TypeError if any value is not a bool.
         """
         report = cls(system_name=system_name, assessor=assessor)
         for question_id, response in answers.items():
@@ -295,10 +299,10 @@ class HardeningReport:
         for q in DIAGNOSTIC_QUESTIONS:
             vector_score = scores[q["vector"]]
             vector_score.total += 1
-            answered = self.answers.get(q["id"])
-            if answered is True:
+            # Unanswered counts as a gap: unknown exposure scores zero (section 1.7).
+            if self.answers.get(q["id"]) is True:
                 vector_score.yes_count += 1
-            elif answered is False:
+            else:
                 vector_score.gap_questions.append(q)
         return scores
 
@@ -309,7 +313,7 @@ class HardeningReport:
     @property
     def total_score(self) -> int:
         """Total points: 1 per 'yes' answer, out of 25 (section 1.7.3)."""
-        return sum(1 for v in self.answers.values() if v)
+        return sum(vs.yes_count for vs in self._compute_vector_scores().values())
 
     @property
     def total_score_pct(self) -> int:
@@ -561,9 +565,18 @@ def main() -> None:
     parser.add_argument(
         "--skip-classify-demo",
         action="store_true",
-        help="Skip the Listing 1.2 / 1.3 case-study classification demo.",
+        help="Skip the repo-only case-study classification demo.",
+    )
+    parser.add_argument(
+        "--scan",
+        metavar="REQUIREMENTS",
+        default=None,
+        help="Scan a requirements file against NVD and CISA KEV. Exit 1 on a KEV hit, 2 on error.",
     )
     args = parser.parse_args()
+
+    if args.scan:
+        sys.exit(_run_scan(args.scan))
 
     if args.interactive:
         report = HardeningReport.run_interactive()
@@ -581,28 +594,29 @@ def main() -> None:
         classify_case_studies_demo()
 
 
-# === Listings 1.1-1.6: NVD scanner, incident tagger, property classifier, exposure map, readiness report ===
+# === Listings 1.1, 1.4, 1.6 plus repo-only extras (incident tagger, property classifier) ===
 
 # ---------------------------------------------------------------------------
 # Listing 1.1: scan_llm_stack — NIST NVD CVE scanner for LLM stack libraries
-# Requirements: requests>=2.31.0,<3.0
+# Requirements: requests>=2.33.0,<3.0
 # NIST NVD API v2 allows 5 requests per 30 seconds without an API key.
 # Register at https://nvd.nist.gov/developers/request-an-api-key for higher limits.
 # ---------------------------------------------------------------------------
 
+import os
+import re as _re
 import time as _time
-from dataclasses import dataclass as _dataclass, field as _field
-from datetime import datetime as _datetime
-from typing import Optional as _Optional
 
 try:
-    import requests as _requests
+    import requests
     _REQUESTS_AVAILABLE = True
 except ImportError:
     _REQUESTS_AVAILABLE = False
 
-_NVD_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
-_CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+NVD_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+_MAX_ATTEMPTS = 3
 
 DEFAULT_LLM_STACK: list[str] = [
     "langchain",
@@ -621,115 +635,91 @@ DEFAULT_LLM_STACK: list[str] = [
 ]
 
 
-@_dataclass
+@dataclass
 class CVEFinding:
     """A single CVE finding for a library in the LLM stack."""
     library: str
     cve_id: str
-    description: str
-    cvss_score: _Optional[float]
-    severity: str          # "CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"
     is_kev: bool           # True if in CISA Known Exploited Vulnerabilities catalog
+    description: str
+    cvss_score: Optional[float]
+    severity: str          # "CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"
     published: str
 
 
-@_dataclass
-class StackScanReport:
-    """Aggregated result of scanning all libraries in the LLM stack."""
-    libraries_scanned: int
-    total_cves: int
-    kev_count: int
-    critical_count: int
-    high_count: int
-    findings: list[CVEFinding] = _field(default_factory=list)
-    scan_timestamp: str = _field(default_factory=lambda: _datetime.utcnow().isoformat())
+def _get_json(url: str, throttle=None, **kwargs) -> dict:
+    """GET a JSON document with bounded retry. Raises after the last attempt."""
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
+        if throttle:
+            throttle()
+        try:
+            resp = requests.get(url, timeout=30, **kwargs)
+            resp.raise_for_status()
+            return resp.json()
+        except (OSError, ValueError) as exc:  # requests errors subclass OSError
+            if attempt == _MAX_ATTEMPTS:
+                raise
+            print(f"[NVD] Request failed ({type(exc).__name__}); retry {attempt} of {_MAX_ATTEMPTS - 1} …")
+            _time.sleep(2 ** attempt)
 
 
-def _fetch_kev_set(api_key: _Optional[str] = None) -> set[str]:
+def _fetch_kev_set() -> set[str]:
     """Fetch the CISA KEV catalog and return a set of CVE IDs."""
-    if not _REQUESTS_AVAILABLE:
-        return set()
-    try:
-        headers = {"apiKey": api_key} if api_key else {}
-        resp = _requests.get(_CISA_KEV_URL, headers=headers, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
-        return {v["cveID"] for v in data.get("vulnerabilities", [])}
-    except Exception as exc:
-        print(f"[NVD] KEV fetch failed: {exc}")
-        return set()
+    # No headers: the NVD API key must never be sent to a second host.
+    return {v["cveID"] for v in _get_json(CISA_KEV_URL)["vulnerabilities"]}
 
 
 def _fetch_cves_for_library(
     library: str,
-    api_key: _Optional[str] = None,
+    api_key: Optional[str] = None,
+    throttle=None,
 ) -> list[dict]:
-    """Query NVD API v2 for CVEs matching a library keyword."""
+    """Query NVD API v2 for every CVE matching a library keyword (all pages)."""
+    headers = {"apiKey": api_key} if api_key else {}
+    entries: list[dict] = []
+    while True:
+        params = {"keywordSearch": library, "resultsPerPage": 2000, "startIndex": len(entries)}
+        data = _get_json(NVD_BASE, throttle, headers=headers, params=params)
+        page = data["vulnerabilities"]
+        entries.extend(page)
+        if len(entries) >= data["totalResults"]:
+            return entries
+        if not page:
+            raise RuntimeError(f"NVD returned an incomplete result set for '{library}'.")
+
+
+def scan_llm_stack(libraries: list[str], api_key: str | None = None) -> list[CVEFinding]:
+    """Query NVD for each library, cross-reference the CISA KEV catalog, and
+    return findings with is_kev=True sorted ahead of everything else.
+
+    Without an API key, NVD allows 5 requests per 30 seconds; with one, 50.
+    Register at https://nvd.nist.gov/developers/request-an-api-key.
+    Fails closed: raises ImportError if requests is missing, and re-raises the
+    fetch error if NVD or CISA still fails after the last retry.
+    """
     if not _REQUESTS_AVAILABLE:
-        return []
-    headers = {}
-    if api_key:
-        headers["apiKey"] = api_key
-    params = {"keywordSearch": library, "resultsPerPage": 20}
-    try:
-        resp = _requests.get(_NVD_BASE, headers=headers, params=params, timeout=30)
-        resp.raise_for_status()
-        return resp.json().get("vulnerabilities", [])
-    except Exception as exc:
-        print(f"[NVD] Query for '{library}' failed: {exc}")
-        return []
+        raise ImportError("The 'requests' library is required for scan_llm_stack().")
 
+    limit, window_seconds = (50 if api_key else 5), 30
+    sent = 0
 
-def scan_llm_stack(
-    libraries: list[str] = None,
-    api_key: _Optional[str] = None,
-    requests_per_window: int = 5,
-    window_seconds: int = 30,
-) -> StackScanReport:
-    """
-    Scan a list of LLM stack library names against the NIST NVD for known CVEs.
-
-    Cross-references results against the CISA Known Exploited Vulnerabilities (KEV)
-    catalog.  A KEV-flagged CVE warrants immediate remediation regardless of CVSS score.
-
-    Parameters
-    ----------
-    libraries:
-        Library names to scan.  Defaults to DEFAULT_LLM_STACK.
-    api_key:
-        Optional NIST NVD API key.  Without one, the rate limit is 5 requests / 30s.
-        Register at https://nvd.nist.gov/developers/request-an-api-key.
-    requests_per_window:
-        Number of requests allowed per window.  Default 5 (unauthenticated).
-        Set to 50 if you have an API key.
-    window_seconds:
-        Rate-limit window in seconds.  Default 30.
-
-    Returns
-    -------
-    StackScanReport with all findings, sorted by severity (CRITICAL first).
-    """
-    if libraries is None:
-        libraries = DEFAULT_LLM_STACK
+    def throttle() -> None:
+        nonlocal sent
+        if sent and sent % limit == 0:
+            print(f"[NVD] Rate-limit pause: {window_seconds}s …")
+            _time.sleep(window_seconds)
+        sent += 1
 
     print(f"[NVD] Fetching CISA KEV catalog …")
-    kev_set = _fetch_kev_set(api_key)
+    kev_set = _fetch_kev_set()
     print(f"[NVD] KEV catalog loaded: {len(kev_set)} entries.")
 
     all_findings: list[CVEFinding] = []
-    batch_count = 0
 
     for idx, library in enumerate(libraries):
-        if batch_count >= requests_per_window:
-            print(f"[NVD] Rate-limit pause: {window_seconds}s …")
-            _time.sleep(window_seconds)
-            batch_count = 0
-
         print(f"[NVD] Scanning '{library}' ({idx + 1}/{len(libraries)}) …")
-        raw_cves = _fetch_cves_for_library(library, api_key)
-        batch_count += 1
 
-        for entry in raw_cves:
+        for entry in _fetch_cves_for_library(library, api_key, throttle):
             cve = entry.get("cve", {})
             cve_id = cve.get("id", "")
             descriptions = cve.get("descriptions", [])
@@ -739,21 +729,22 @@ def scan_llm_stack(
             metrics = cve.get("metrics", {})
             cvss_score = None
             severity = "NONE"
-            for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+            for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV40", "cvssMetricV2"):
                 if key in metrics and metrics[key]:
-                    cvss_data = metrics[key][0].get("cvssData", {})
+                    metric = metrics[key][0]
+                    cvss_data = metric.get("cvssData", {})
                     cvss_score = cvss_data.get("baseScore")
-                    severity = cvss_data.get("baseSeverity", "NONE")
+                    # CVSS v2 puts baseSeverity on the metric entry, not in cvssData.
+                    severity = cvss_data.get("baseSeverity") or metric.get("baseSeverity", "NONE")
                     break
 
-            is_kev = cve_id in kev_set
             all_findings.append(CVEFinding(
                 library=library,
                 cve_id=cve_id,
+                is_kev=cve_id in kev_set,
                 description=desc[:200],
                 cvss_score=cvss_score,
                 severity=severity.upper(),
-                is_kev=is_kev,
                 published=published,
             ))
 
@@ -762,20 +753,52 @@ def scan_llm_stack(
     all_findings.sort(
         key=lambda f: (not f.is_kev, severity_order.get(f.severity, 5), -(f.cvss_score or 0))
     )
+    return all_findings
 
-    return StackScanReport(
-        libraries_scanned=len(libraries),
-        total_cves=len(all_findings),
-        kev_count=sum(1 for f in all_findings if f.is_kev),
-        critical_count=sum(1 for f in all_findings if f.severity == "CRITICAL"),
-        high_count=sum(1 for f in all_findings if f.severity == "HIGH"),
-        findings=all_findings,
-    )
+
+def _read_requirement_names(path: str) -> list[str]:
+    """Package names from a requirements file. Rejects lines it cannot scan."""
+    ignored = ("-c", "-i", "-f", "--constraint", "--index-url", "--extra-index-url",
+               "--find-links", "--trusted-host", "--hash", "--require-hashes",
+               "--prefer-binary", "--only-binary", "--no-binary")
+    names: list[str] = []
+    with open(path, encoding="utf-8-sig") as fh:
+        for number, raw in enumerate(fh, start=1):
+            line = _re.sub(r"(^|\s)#.*", "", raw).strip().rstrip("\\").strip()
+            if not line or line.startswith(ignored):
+                continue
+            match = _re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*($|[<>=!~;@(-])", line)
+            if not match:
+                raise ValueError(f"line {number} is not a package requirement; scan included files separately")
+            names.append(match.group(1))
+    if not names:
+        raise ValueError("no package names found")
+    return list(dict.fromkeys(names))
+
+
+def _run_scan(path: str) -> int:
+    """CLI gate: 0 = no KEV hit, 1 = KEV hit, 2 = the scan did not complete."""
+    try:
+        libraries = _read_requirement_names(path)
+    except (OSError, ValueError) as exc:
+        print(f"[NVD] Cannot read requirements: {exc}", file=sys.stderr)
+        return 2
+    try:
+        findings = scan_llm_stack(libraries, api_key=os.environ.get("NVD_API_KEY"))
+    except Exception as exc:
+        # Type name only: some request errors echo header values.
+        print(f"[NVD] Scan did not complete: {type(exc).__name__}", file=sys.stderr)
+        return 2
+    kev = [f for f in findings if f.is_kev]
+    for f in kev:
+        print(f"[KEV] {f.library}: {f.cve_id} ({f.severity}, CVSS {f.cvss_score})")
+    print(f"[NVD] {len(libraries)} libraries, {len(findings)} keyword matches, {len(kev)} KEV-flagged.")
+    return 1 if kev else 0
 
 
 # ---------------------------------------------------------------------------
-# Listing 1.2: tag_incident — TF-IDF archetype tagger for production incidents
-# Requirements: scikit-learn>=1.4.0,<2.0
+# Repo-only extra (not a manuscript listing): tag_incident — TF-IDF archetype tagger for production incidents
+# Requirements: scikit-learn>=1.5.0,<2.0
 # ---------------------------------------------------------------------------
 
 try:
@@ -819,7 +842,7 @@ _ARCHETYPE_CORPUS: dict[str, str] = {
 }
 
 
-@_dataclass
+@dataclass
 class IncidentTagResult:
     """Result of tagging an incident report against the four archetypes."""
     primary_archetype: str
@@ -852,7 +875,7 @@ def tag_incident(incident_text: str) -> IncidentTagResult:
             primary_archetype="sklearn-not-installed",
             similarity_scores={},
             confidence="low",
-            remediation_chapter="Install scikit-learn>=1.4.0 to enable tagging.",
+            remediation_chapter="Install scikit-learn>=1.5.0 to enable tagging.",
         )
 
     corpus_labels = list(_ARCHETYPE_CORPUS.keys())
@@ -889,11 +912,9 @@ def tag_incident(incident_text: str) -> IncidentTagResult:
 
 
 # ---------------------------------------------------------------------------
-# Listing 1.3: classify_incident — keyword-based GenAI risk property classifier
+# Repo-only extra (not a manuscript listing): classify_incident — keyword-based GenAI risk property classifier
 # Requirements: none (standard library only)
 # ---------------------------------------------------------------------------
-
-import re as _re
 
 _PROPERTY_KEYWORDS: dict[str, list[str]] = {
     "non_determinism": [
@@ -929,7 +950,7 @@ _PROPERTY_KEYWORDS: dict[str, list[str]] = {
 }
 
 
-@_dataclass
+@dataclass
 class PropertyClassification:
     """Result of classifying an incident by its primary GenAI risk property."""
     primary_property: str
@@ -985,7 +1006,7 @@ def classify_incident(incident_text: str) -> PropertyClassification:
     chapter_map = {
         "non_determinism": "Chapters 2–3 (statistical evaluation and shadow traffic)",
         "open_ended_output": "Chapters 2–3 (hallucination detection pipeline)",
-        "emergent_behavior": "Chapter 1 section 1.6.3 + Chapter 10 (capability monitoring)",
+        "emergent_behavior": "Chapter 1 section 1.5.3 + Chapter 10 (capability monitoring)",
         "instruction_following": "Chapters 4–6 (injection defense, red-teaming)",
     }
 
@@ -998,8 +1019,8 @@ def classify_incident(incident_text: str) -> PropertyClassification:
 
 
 # ---------------------------------------------------------------------------
-# Case-study demo: run tag_incident (Listing 1.2) and classify_incident
-# (Listing 1.3) against the four chapter case studies. This is what section
+# Case-study demo (repo-only extra): run tag_incident and classify_incident
+# against the four chapter case studies. This is what section
 # 1.4 and 1.5.5 mean by "run the __main__ block on the four case studies."
 # ---------------------------------------------------------------------------
 
@@ -1043,7 +1064,7 @@ _CASE_STUDY_INCIDENTS: dict[str, str] = {
 
 def classify_case_studies_demo() -> dict[str, tuple[IncidentTagResult, PropertyClassification]]:
     """
-    Run Listing 1.2 (tag_incident) and Listing 1.3 (classify_incident) against
+    Run the repo-only tag_incident and classify_incident extras against
     the four chapter case studies and print the results.
 
     Expected primary property (section 1.5.5): Air Canada -> open_ended_output;
@@ -1051,7 +1072,7 @@ def classify_case_studies_demo() -> dict[str, tuple[IncidentTagResult, PropertyC
     emergent_behavior (or open_ended_output, depending on framing).
     """
     results: dict[str, tuple[IncidentTagResult, PropertyClassification]] = {}
-    print("\n[case-study classification demo — Listings 1.2 and 1.3]")
+    print("\n[case-study classification demo — repo-only extras]")
     for case_name, incident_text in _CASE_STUDY_INCIDENTS.items():
         tag_result = tag_incident(incident_text)
         property_result = classify_incident(incident_text)
@@ -1069,12 +1090,10 @@ def classify_case_studies_demo() -> dict[str, tuple[IncidentTagResult, PropertyC
 # Requirements: dataclasses (stdlib), typing (stdlib)
 # ---------------------------------------------------------------------------
 
-from typing import Literal as _Literal
+DeploymentType = Literal["chat", "rag", "agent", "api"]
+CoverageStatus = Literal["covered", "gap", "single-point-of-failure", "governance-gap"]
 
-_DeploymentType = _Literal["chat", "rag", "agent", "api"]
-_CoverageStatus = _Literal["covered", "gap", "single-point-of-failure", "governance-gap"]
-
-_VECTOR_DESCRIPTIONS: dict[str, str] = {
+VECTOR_DESCRIPTIONS: dict[str, str] = {
     "hallucination_containment": "Factuality evaluation, golden dataset, CI gate",
     "adversarial_hardening": "Red-teaming, privilege separation, output filtering",
     "agentic_safety": "Execution-layer scope, minimal privilege, tripwires",
@@ -1083,14 +1102,15 @@ _VECTOR_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-@_dataclass
+@dataclass
 class TeamRoles:
-    """Names or role labels for each engineering function."""
-    ml_engineer: _Optional[str] = None
-    security_engineer: _Optional[str] = None
-    data_engineer: _Optional[str] = None
-    platform_engineer: _Optional[str] = None
-    compliance_lead: _Optional[str] = None
+    """Fills in as team members are assigned to each vector. An unfilled role
+    on a vector that's in scope for the deployment is a coverage gap."""
+    ml_engineer: Optional[str] = None
+    security_engineer: Optional[str] = None
+    data_engineer: Optional[str] = None
+    platform_engineer: Optional[str] = None
+    compliance_lead: Optional[str] = None
 
     def filled_roles(self) -> list[str]:
         return [
@@ -1105,22 +1125,22 @@ class TeamRoles:
         ]
 
 
-@_dataclass
+@dataclass
 class ExposureVectorStatus:
     """Coverage status and ownership for a single hardening vector."""
     vector_key: str
     description: str
-    status: _CoverageStatus
-    owner: _Optional[str]
+    status: CoverageStatus
+    owner: Optional[str]
     gap_reason: str = ""
 
 
-@_dataclass
+@dataclass
 class ExposureMap:
     """Full post-deployment exposure map for an LLM system."""
     deployment_type: str
     team_roles: "TeamRoles"
-    vectors: list[ExposureVectorStatus] = _field(default_factory=list)
+    vectors: list[ExposureVectorStatus] = field(default_factory=list)
 
     def single_point_of_failure_count(self) -> int:
         return sum(1 for v in self.vectors if v.status == "single-point-of-failure")
@@ -1159,7 +1179,7 @@ class ExposureMap:
 
 
 def generate_exposure_map(
-    deployment_type: _DeploymentType,
+    deployment_type: DeploymentType,
     team_roles: "TeamRoles",
     pii_in_context: bool = False,
     uses_rag: bool = False,
@@ -1192,14 +1212,14 @@ def generate_exposure_map(
 
     # --- Hallucination containment ---
     if team_roles.ml_engineer is None:
-        status: _CoverageStatus = "gap"
+        status: CoverageStatus = "gap"
         reason = "No ML engineer assigned. Hallucination evaluation pipeline unowned."
     else:
         status = "covered"
         reason = ""
     vectors.append(ExposureVectorStatus(
         vector_key="hallucination_containment",
-        description=_VECTOR_DESCRIPTIONS["hallucination_containment"],
+        description=VECTOR_DESCRIPTIONS["hallucination_containment"],
         status=status,
         owner=team_roles.ml_engineer,
         gap_reason=reason,
@@ -1214,7 +1234,7 @@ def generate_exposure_map(
         reason = ""
     vectors.append(ExposureVectorStatus(
         vector_key="adversarial_hardening",
-        description=_VECTOR_DESCRIPTIONS["adversarial_hardening"],
+        description=VECTOR_DESCRIPTIONS["adversarial_hardening"],
         status=status,
         owner=team_roles.security_engineer,
         gap_reason=reason,
@@ -1233,7 +1253,7 @@ def generate_exposure_map(
         reason = ""
     vectors.append(ExposureVectorStatus(
         vector_key="agentic_safety",
-        description=_VECTOR_DESCRIPTIONS["agentic_safety"],
+        description=VECTOR_DESCRIPTIONS["agentic_safety"],
         status=status,
         owner=team_roles.platform_engineer,
         gap_reason=reason,
@@ -1260,7 +1280,7 @@ def generate_exposure_map(
         reason = ""
     vectors.append(ExposureVectorStatus(
         vector_key="data_leakage_prevention",
-        description=_VECTOR_DESCRIPTIONS["data_leakage_prevention"],
+        description=VECTOR_DESCRIPTIONS["data_leakage_prevention"],
         status=status,
         owner=team_roles.data_engineer,
         gap_reason=reason,
@@ -1281,7 +1301,7 @@ def generate_exposure_map(
         reason = ""
     vectors.append(ExposureVectorStatus(
         vector_key="compliance_readiness",
-        description=_VECTOR_DESCRIPTIONS["compliance_readiness"],
+        description=VECTOR_DESCRIPTIONS["compliance_readiness"],
         status=status,
         owner=team_roles.compliance_lead,
         gap_reason=reason,
@@ -1301,19 +1321,18 @@ def generate_exposure_map(
 
 import json as _json
 import os as _os
-from dataclasses import asdict as _asdict
 from datetime import datetime as _dt, timezone as _tz
 
 
-@_dataclass
+@dataclass
 class VectorResult:
-    """Per-vector score and gap summary for the versioned readiness report."""
+    """Per-vector score, gaps, and chapter pointer for the readiness report."""
     vector_key: str
     label: str
     score: int
     max_score: int
     chapter_reference: str
-    gaps: list[str] = _field(default_factory=list)
+    gaps: list[str] = field(default_factory=list)
 
     @property
     def score_pct(self) -> float:
@@ -1321,19 +1340,16 @@ class VectorResult:
         return round(self.score / self.max_score * 100, 1) if self.max_score else 0.0
 
 
-@_dataclass
+@dataclass
 class HardeningReadinessReport:
-    """
-    Versioned, machine-readable hardening readiness report (Listing 1.6, section 1.7.5).
-
-    Wraps a completed HardeningReport (Listing 1.5) into a JSON artifact that
-    a CI system can parse, compare over time, and include in an Annex IV
-    technical file.  Each run produces a new file with the deployment ID
-    and date in the filename, so the history is the audit trail.
+    """Versioned, machine-readable readiness report. save() writes to
+    hardening-report-<deployment-id>-<date>.json rather than overwriting the
+    prior run, so the file history is itself the audit trail. A later run on
+    the same date gets a -2, -3, ... suffix.
 
     Usage
     -----
-    >>> report = HardeningReport.score_from_dict({"HC1": True, "HC2": False, ...})
+    >>> report = HardeningReport.score_from_dict({"HC1": True, "HC2": False})
     >>> readiness = HardeningReadinessReport.from_report(
     ...     report,
     ...     deployment_id="customer-rag-chatbot-prod-v2",
@@ -1343,15 +1359,15 @@ class HardeningReadinessReport:
 
     deployment_id: str
     assessor: str
-    assessment_timestamp: str = _field(
+    assessment_timestamp: str = field(
         default_factory=lambda: _dt.now(_tz.utc).isoformat()
     )
     total_score: int = 0
     max_score: int = 25
     exposure_tier: str = "CRITICAL"      # "CRITICAL" | "PARTIAL" | "DEFENSIBLE"
-    vectors: list[VectorResult] = _field(default_factory=list)
-    recommended_chapters: list[str] = _field(default_factory=list)
-    answers: dict[str, bool] = _field(default_factory=dict)
+    vectors: list[VectorResult] = field(default_factory=list)
+    recommended_chapters: list[str] = field(default_factory=list)
+    answers: dict[str, bool] = field(default_factory=dict)
 
     # ------------------------------------------------------------------
     # Factory
@@ -1438,15 +1454,23 @@ class HardeningReadinessReport:
         """
         Save the report to a versioned JSON file.
 
-        Filename format: hardening-report-{deployment_id}-{date}.json
+        Filename format: hardening-report-{deployment_id}-{date}.json, with a
+        -2, -3, ... suffix if that name exists. Never overwrites.
         Returns the full file path.
         """
         date_str = self.assessment_timestamp[:10]  # YYYY-MM-DD
         slug = self.deployment_id.lower().replace(" ", "-").replace("/", "-")
-        filename = f"hardening-report-{slug}-{date_str}.json"
-        path = _os.path.join(output_dir, filename)
-        with open(path, "w", encoding="utf-8") as fh:
-            _json.dump(self.to_dict(), fh, indent=2)
+        stem = f"hardening-report-{slug}-{date_str}"
+        path = _os.path.join(output_dir, f"{stem}.json")
+        run = 1
+        while True:
+            try:
+                with open(path, "x", encoding="utf-8") as fh:
+                    _json.dump(self.to_dict(), fh, indent=2)
+                break
+            except FileExistsError:
+                run += 1
+                path = _os.path.join(output_dir, f"{stem}-{run}.json")
         print(f"[HardeningReadinessReport] Saved to: {path}")
         return path
 

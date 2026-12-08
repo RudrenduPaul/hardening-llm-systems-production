@@ -6,7 +6,7 @@ Build the **HardeningReport** self-diagnostic scorecard: a 25-question framework
 
 | File | Description |
 |------|-------------|
-| [`ch01_notebook.ipynb`](ch01_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/companion-code/ch01-what-breaks-after-you-ship/ch01_notebook.ipynb) | Interactive notebook: run the scorecard, visualize vector scores, export to JSON |
+| [`ch01_notebook.ipynb`](ch01_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch01-what-breaks-after-you-ship/ch01_notebook.ipynb) | Interactive notebook: run the scorecard, visualize vector scores, export to JSON |
 | [`ch01_scripts.py`](ch01_scripts.py) | Production-ready `HardeningReport` class: drop into any CI pipeline |
 
 ## What this chapter builds
@@ -17,7 +17,7 @@ Build the **HardeningReport** self-diagnostic scorecard: a 25-question framework
 - **JSON export**: machine-readable output for governance dashboards and JIRA ticket generators
 - **Score tracking over time**: simulate scorecard runs before launch, after model updates, after incidents
 - **Threat model vocabulary (§1.8)**: system boundary (5 layers), asset inventory, actor taxonomy, and failure class table that every subsequent chapter assumes
-- **scan_llm_stack**: scans requirements.txt against NIST NVD API v2 for known CVEs; returns a `StackScanReport` sorted by KEV status
+- **scan_llm_stack**: queries NIST NVD API v2 for known CVEs by library name and returns a list of `CVEFinding` sorted with KEV-flagged items first; run `python ch01_scripts.py --scan <requirements file>` (needs `requests`)
 - **tag_incident**: TF-IDF cosine-similarity tagger that maps a production incident description to one of four GenAI failure archetypes
 - **classify_incident**: keyword-count classifier identifying which of four GenAI risk properties (non-determinism, open-ended output, emergent behavior, instruction-following) drove a given incident
 - **generate_exposure_map**: generates the post-deployment exposure map for a team, detecting coverage gaps and single points of failure per hardening vector

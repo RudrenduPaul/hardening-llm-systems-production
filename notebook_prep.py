@@ -89,7 +89,7 @@ def _new_id() -> str:
 
 def _colab_badge_line(chapter_slug: str, chapter_id: str) -> str:
     nb_path = (
-        f"companion-code/{chapter_slug}/{chapter_id}_notebook.ipynb"
+        f"{chapter_slug}/{chapter_id}_notebook.ipynb"
     )
     colab_url = (
         f"https://colab.research.google.com/github/{GITHUB_REPO}"
@@ -114,7 +114,7 @@ def _colab_setup_cell(chapter_slug: str, packages: str) -> dict:
         "\n",
         "if 'google.colab' in sys.modules:\n",
         f"    !git clone -q https://github.com/{GITHUB_REPO}.git\n",
-        f"    os.chdir('{GITHUB_REPO_NAME}/companion-code/{chapter_slug}')\n",
+        f"    os.chdir('{GITHUB_REPO_NAME}/{chapter_slug}')\n",
     ]
     if pip_line:
         source.append(pip_line)

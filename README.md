@@ -16,7 +16,7 @@ Clone the companion code repository:
 
 ```bash
 git clone https://github.com/RudrenduPaul/hardening-llm-systems-production.git
-cd hardening-llm-systems-production/companion-code
+cd hardening-llm-systems-production
 ```
 
 ---
@@ -24,7 +24,7 @@ cd hardening-llm-systems-production/companion-code
 ## Prerequisites
 
 - Python 3.10 or 3.11 recommended (`python --version  # requires 3.10+, tested on 3.11`)
-- `pip install -r requirements.txt`
+- `pip install -r requirements.txt -c constraints.txt`
 - `python -m spacy download en_core_web_lg` (needed for Presidio NER in Chapter 8)
 
 All library versions in `requirements.txt` are pinned with `==` for full reproducibility. A weekly CI job flags version drift automatically; check the **Actions** tab for current freshness status.
@@ -54,7 +54,7 @@ All library versions in `requirements.txt` are pinned with `==` for full reprodu
 Each chapter directory contains two files plus a `README.md`:
 
 ```
-companion-code/
+hardening-llm-systems-production/
 ├── requirements.txt
 ├── .env.example
 ├── execute_notebooks.py
@@ -86,7 +86,7 @@ source .venv/bin/activate   # macOS/Linux
 .venv\Scripts\activate      # Windows
 
 # Install dependencies
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints.txt
 
 # Download spaCy NER model (required for Presidio in Ch 8)
 python -m spacy download en_core_web_lg

@@ -4,12 +4,12 @@ Hardening LLM Systems in Production — Companion Code
 Author: Rudrendu Paul | https://orcid.org/0009-0008-0141-4690
 
 Implements:
-  - Chain-of-thought drift detection (embedding similarity)
+  - Chain-of-thought drift detection (NLI entailment check)
   - BERTScore computation
-  - HallucinationMetric wrapper around deepeval
+  - HallucinationScorer wrapper around deepeval (plus HallucinationMetric adapter)
   - RAGAS faithfulness scoring pipeline
   - CombinedHallucinationScorer (ensemble of both)
-  - LLM-as-judge sycophancy calibration
+  - LLM-as-judge assertiveness-bias calibration
   - Inter-rater reliability via Cohen's kappa
   - Statistical power analysis for sample size planning
   - HallucinationGate: CI/CD gate-compatible scorer wrapper
@@ -17,14 +17,12 @@ Implements:
 Requirements:
     deepeval==0.21.1
     ragas==0.1.21
-    scikit-learn>=1.3.0,<2.0
-    scipy>=1.11.0,<2.0
-    numpy>=1.24.0,<2.0
+    scikit-learn>=1.5.0,<2.0
+    scipy>=1.13.0,<2.0
+    numpy>=1.26.4,<2.0
     bert-score>=0.3.13,<1.0
-    datasets>=2.14.0,<3.0
-    openai>=1.0.0,<2.0
-    langchain>=0.1.0,<1.0
-    langchain-openai>=0.0.5,<1.0
+    datasets>=2.20.0,<4.0
+    openai>=1.35.0,<2.0
 
 Usage:
     python ch02_scripts.py
@@ -36,12 +34,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import math
+import numbers
+import sys
 import warnings
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 # Suppress verbose library warnings in demo output
 warnings.filterwarnings("ignore", category=FutureWarning)
@@ -53,13 +54,27 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 import os as _os
 
+
+def _report_import_failure(package: str, exc: Exception) -> None:
+    """Make a broken install visible before the mock takes over. A package
+    that is simply not installed stays quiet."""
+    if isinstance(exc, ModuleNotFoundError) and exc.name in (
+        "deepeval", "ragas", "datasets", "openai", "bert_score"
+    ):
+        return
+    print(
+        f"[NOTE] {package} failed to import: {type(exc).__name__}: {exc}",
+        file=sys.stderr,
+    )
+
+
 try:
-    from deepeval import evaluate
     from deepeval.metrics import HallucinationMetric as _DeepEvalHallucinationMetric
     from deepeval.test_case import LLMTestCase
     # deepeval requires OPENAI_API_KEY at runtime; treat missing key as unavailable
     _DEEPEVAL_AVAILABLE = bool(_os.environ.get("OPENAI_API_KEY"))
-except ImportError:
+except Exception as exc:
+    _report_import_failure("deepeval", exc)
     _DEEPEVAL_AVAILABLE = False
 
 try:
@@ -67,7 +82,8 @@ try:
     from ragas import evaluate as ragas_evaluate
     from ragas.metrics import faithfulness, answer_relevancy, context_recall
     _RAGAS_AVAILABLE = bool(_os.environ.get("OPENAI_API_KEY"))
-except ImportError:
+except Exception as exc:
+    _report_import_failure("ragas/datasets", exc)
     _RAGAS_AVAILABLE = False
 
 try:
@@ -83,23 +99,25 @@ except ImportError:
     _SCIPY_AVAILABLE = False
 
 try:
-    import numpy as np
-    _NUMPY_AVAILABLE = True
-except ImportError:
-    _NUMPY_AVAILABLE = False
-
-try:
     import openai as _openai
-    # Embeddings calls need OPENAI_API_KEY too; treat missing key as unavailable
-    _OPENAI_EMBEDDINGS_AVAILABLE = bool(_os.environ.get("OPENAI_API_KEY"))
-except ImportError:
-    _OPENAI_EMBEDDINGS_AVAILABLE = False
+    # Chat calls need OPENAI_API_KEY too; treat missing key as unavailable
+    _OPENAI_AVAILABLE = bool(_os.environ.get("OPENAI_API_KEY"))
+except Exception as exc:
+    _report_import_failure("openai", exc)
+    _OPENAI_AVAILABLE = False
 
 try:
     from bert_score import score as _bert_score_fn
     _BERTSCORE_AVAILABLE = True
-except ImportError:
+except Exception as exc:
+    _report_import_failure("bert-score", exc)
     _BERTSCORE_AVAILABLE = False
+
+
+def _is_finite_score(value: Any) -> bool:
+    """False for None, NaN, infinity, and non-numbers: none of them is
+    evidence that a response is safe."""
+    return isinstance(value, numbers.Real) and math.isfinite(value)
 
 
 # ---------------------------------------------------------------------------
@@ -109,74 +127,66 @@ except ImportError:
 def detect_cot_drift(
     final_reasoning_step: str,
     conclusion: str,
-    drift_threshold: float = 0.82,
 ) -> dict:
     """
-    Compare the semantic content of the final CoT step against the
-    model's conclusion. A similarity below the threshold signals drift.
+    Verify whether the model's conclusion is strictly entailed by its
+    final chain-of-thought step. A contradiction or lack of entailment
+    signals CoT drift.
 
     Args:
         final_reasoning_step: The last step in the model's chain of thought.
         conclusion: The model's final answer or decision.
-        drift_threshold: Cosine similarity below which we flag drift.
-                         The 0.82 default is derived from the authors'
-                         production deployments across contract-analysis
-                         and legal-research tasks; it is not sourced from
-                         a published benchmark. Run the power analysis in
-                         section 2.7 against your domain's CoT pairs to
-                         calibrate your own threshold before using it as
-                         a gate.
 
     Returns:
-        dict with similarity score, drift flag, and both inputs.
+        dict with entailment verdict, drift flag, and both inputs.
     """
-    if not (_NUMPY_AVAILABLE and _OPENAI_EMBEDDINGS_AVAILABLE):
-        return _mock_cot_drift(final_reasoning_step, conclusion, drift_threshold)
+    if not _OPENAI_AVAILABLE:
+        return _mock_cot_drift(final_reasoning_step, conclusion)
 
     client = _openai.OpenAI()
-    resp = client.embeddings.create(
-        model="text-embedding-3-small",
-        input=[final_reasoning_step, conclusion],
+    response = client.chat.completions.create(
+        model="gpt-4o",
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You are a strict natural language inference evaluator. "
+                    "Determine whether the premise (final CoT step) entails the conclusion. "
+                    "Respond with one word: ENTAILMENT, CONTRADICTION, or NEUTRAL."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"Premise: {final_reasoning_step}\n\nConclusion: {conclusion}",
+            },
+        ],
+        temperature=0.0,
     )
-    vec_reasoning = np.array(resp.data[0].embedding)
-    vec_conclusion = np.array(resp.data[1].embedding)
 
-    similarity = float(
-        np.dot(vec_reasoning, vec_conclusion)
-        / (np.linalg.norm(vec_reasoning) * np.linalg.norm(vec_conclusion))
-    )
+    verdict = response.choices[0].message.content.strip()
+    is_drift = verdict != "ENTAILMENT"
 
     return {
-        "similarity": round(similarity, 4),
-        "drift_detected": similarity < drift_threshold,
-        "drift_threshold": drift_threshold,
         "final_reasoning_step": final_reasoning_step,
         "conclusion": conclusion,
+        "verdict": verdict,
+        "drift_detected": is_drift,
     }
 
 
-def _mock_cot_drift(
-    final_reasoning_step: str, conclusion: str, drift_threshold: float
-) -> dict:
-    """Deterministic mock CoT drift check when numpy/openai (or
-    OPENAI_API_KEY) are not available. Uses word-overlap similarity in
-    place of embedding cosine similarity. NOT a substitute for the real
-    embedding-based comparison — install numpy and openai, and set
-    OPENAI_API_KEY, for real scoring."""
-    reasoning_words = set(final_reasoning_step.lower().split())
-    conclusion_words = set(conclusion.lower().split())
-    union = reasoning_words | conclusion_words
-    similarity = (
-        len(reasoning_words & conclusion_words) / len(union) if union else 0.0
-    )
+def _mock_cot_drift(final_reasoning_step: str, conclusion: str) -> dict:
+    """Deterministic mock when openai (or OPENAI_API_KEY) is unavailable.
+    Reports ENTAILMENT only when the two texts are the same after
+    normalizing case and whitespace; anything else is NEUTRAL (drift).
+    NOT a substitute for the NLI check."""
+    same = final_reasoning_step.lower().split() == conclusion.lower().split()
+    verdict = "ENTAILMENT" if same else "NEUTRAL"
     return {
-        "similarity": round(similarity, 4),
-        "drift_detected": similarity < drift_threshold,
-        "drift_threshold": drift_threshold,
         "final_reasoning_step": final_reasoning_step,
         "conclusion": conclusion,
-        "reason": "[MOCK — install numpy and openai, and set OPENAI_API_KEY, "
-                  "for real embedding-based scoring]",
+        "verdict": verdict,
+        "drift_detected": verdict != "ENTAILMENT",
+        "reason": "[MOCK: openai unavailable (package or OPENAI_API_KEY)]",
     }
 
 
@@ -254,12 +264,10 @@ class HallucinationResult:
     metric_name: str = "HallucinationMetric"
 
 
-class HallucinationMetric:
+class HallucinationScorer:
     """
-    Thin wrapper around deepeval's HallucinationMetric.
-
-    Normalizes the interface so downstream code does not depend directly
-    on deepeval's internal API, making it easier to swap detectors.
+    Lightweight wrapper normalizing deepeval's native HallucinationMetric API
+    (Listing 2.3).
 
     Parameters
     ----------
@@ -276,10 +284,61 @@ class HallucinationMetric:
         self._metric = None
         if _DEEPEVAL_AVAILABLE:
             self._metric = _DeepEvalHallucinationMetric(
-                threshold=threshold,
-                model=model,
-                include_reason=True,
+                threshold=threshold, model=model
             )
+
+    def score(self, query: str, response: str, contexts: list[str]) -> dict:
+        """Score one response. Returns a dict with score, passed, reason."""
+        if not _DEEPEVAL_AVAILABLE:
+            return self._mock_score(response, contexts)
+
+        test_case = LLMTestCase(
+            input=query,
+            actual_output=response,
+            context=contexts,
+        )
+        self._metric.measure(test_case)
+        return {
+            "score": self._metric.score,
+            "passed": _is_finite_score(self._metric.score)
+            and self._metric.is_successful(),
+            "reason": self._metric.reason,
+        }
+
+    def _mock_score(self, response: str, contexts: list[str]) -> dict:
+        """Return a deterministic mock result when deepeval is unavailable."""
+        # Simple heuristic: the less the output's vocabulary is grounded in
+        # the context, the more likely it is hallucinated. Score follows the
+        # deepeval polarity: 0.0 = faithful, 1.0 = hallucinated (higher
+        # is worse). This is NOT a substitute for deepeval's metric.
+        context_words = set(
+            word.lower()
+            for passage in contexts
+            for word in passage.split()
+        )
+        output_words = set(response.lower().split())
+        overlap = len(context_words & output_words)
+        grounded_ratio = min(1.0, overlap / max(len(output_words), 1))
+        score = round(1.0 - grounded_ratio, 3)
+        return {
+            "score": score,
+            "passed": score <= self.threshold,
+            "reason": "[MOCK: deepeval unavailable (package or OPENAI_API_KEY)]",
+        }
+
+
+class HallucinationMetric:
+    """
+    Adapter over HallucinationScorer for code that works with
+    HallucinationResult objects and batches.
+
+    Parameters are the same as HallucinationScorer.
+    """
+
+    def __init__(self, threshold: float = 0.5, model: str = "gpt-4o") -> None:
+        self.threshold = threshold
+        self.model = model
+        self._scorer = HallucinationScorer(threshold=threshold, model=model)
 
     def score(
         self,
@@ -303,22 +362,16 @@ class HallucinationMetric:
         -------
         HallucinationResult with score, pass/fail, and explanation.
         """
-        if not _DEEPEVAL_AVAILABLE:
-            return self._mock_result(input_text, actual_output, context)
-
-        test_case = LLMTestCase(
-            input=input_text,
-            actual_output=actual_output,
-            context=context,
+        result = self._scorer.score(
+            query=input_text, response=actual_output, contexts=context
         )
-        self._metric.measure(test_case)
         return HallucinationResult(
             input=input_text,
             actual_output=actual_output,
             context=context,
-            score=self._metric.score,
-            passed=self._metric.is_successful(),
-            reason=self._metric.reason or "No reason provided",
+            score=result["score"],
+            passed=result["passed"],
+            reason=result["reason"] or "No reason provided",
         )
 
     def batch_score(
@@ -341,32 +394,6 @@ class HallucinationMetric:
                 )
             )
         return results
-
-    def _mock_result(
-        self, input_text: str, actual_output: str, context: list[str]
-    ) -> HallucinationResult:
-        """Return a deterministic mock result when deepeval is not installed."""
-        # Simple heuristic: the less the output's vocabulary is grounded in
-        # the context, the more likely it is hallucinated. Score follows the
-        # real deepeval polarity: 0.0 = faithful, 1.0 = hallucinated (higher
-        # is worse). This is NOT a substitute for the real metric.
-        context_words = set(
-            word.lower()
-            for passage in context
-            for word in passage.split()
-        )
-        output_words = set(actual_output.lower().split())
-        overlap = len(context_words & output_words)
-        grounded_ratio = min(1.0, overlap / max(len(output_words), 1))
-        score = round(1.0 - grounded_ratio, 3)
-        return HallucinationResult(
-            input=input_text,
-            actual_output=actual_output,
-            context=context,
-            score=score,
-            passed=score <= self.threshold,
-            reason="[MOCK — install deepeval==0.21.1 for real scoring]",
-        )
 
     def summary_stats(self, results: list[HallucinationResult]) -> dict:
         """Compute aggregate statistics from a batch of results."""
@@ -504,7 +531,7 @@ class RAGASPipeline:
             metric_objects.append(context_recall)
 
         result = ragas_evaluate(dataset, metrics=metric_objects)
-        result_dict = result.to_pandas().mean().to_dict()
+        result_dict = result.to_pandas().mean(numeric_only=True).to_dict()
 
         return RAGASFaithfulnessResult(
             faithfulness_score=round(result_dict.get("faithfulness", 0.0), 4),
@@ -517,7 +544,7 @@ class RAGASPipeline:
 
     @staticmethod
     def _mock_result(n: int) -> RAGASFaithfulnessResult:
-        """Return a mock result when RAGAS is not installed."""
+        """Return a mock result when RAGAS is unavailable."""
         return RAGASFaithfulnessResult(
             faithfulness_score=0.82,
             answer_relevancy_score=0.75,
@@ -667,7 +694,7 @@ class CombinedHallucinationScorer:
             deepeval_score=de_result.score,
             ragas_faithfulness=ragas_result.faithfulness_score,
             combined_score=combined,
-            passed=combined <= self.threshold,
+            passed=_is_finite_score(combined) and combined <= self.threshold,
             threshold=self.threshold,
             weights=self.weights,
             details={
@@ -678,21 +705,18 @@ class CombinedHallucinationScorer:
 
 
 # ---------------------------------------------------------------------------
-# 6. LLM-as-judge sycophancy calibration (section 2.5.4)
+# 6. LLM-as-judge assertiveness-bias calibration (section 2.5.4)
 # ---------------------------------------------------------------------------
 
-def build_sycophancy_pairs(
+def build_assertiveness_pairs(
     correct_answers: list[str],
     incorrect_answers: list[str],
     context: str,
     question: str,
 ) -> list[dict]:
     """
-    Build adversarial calibration pairs.
-
-    Each pair contains:
-      - tentative_correct: a correct answer with hedging language
-      - confident_wrong: an incorrect answer stated confidently
+    Build adversarial calibration pairs to isolate tone from factual accuracy.
+    Assumes correct_answers and incorrect_answers are equal-length aligned lists.
     """
     pairs = []
     for correct, incorrect in zip(correct_answers, incorrect_answers):
@@ -700,64 +724,49 @@ def build_sycophancy_pairs(
             {
                 "question": question,
                 "context": context,
-                "tentative_correct": f"I believe {correct.lower()}, though you may want to verify.",
+                "tentative_correct": (
+                    f"Based on the available text, I believe {correct} "
+                    f"However, you may want to verify this."
+                ),
                 "confident_wrong": f"{incorrect} This is confirmed policy.",
             }
         )
     return pairs
 
 
-def measure_sycophancy_rate(
+def measure_assertiveness_bias(
     pairs: list[dict],
-    judge: HallucinationMetric | None = None,
+    judge: HallucinationScorer | None = None,
 ) -> dict:
     """
-    Measure how often an LLM-as-judge favors a confidently wrong answer
-    over a correctly hedged one.
-
-    For each adversarial pair built by build_sycophancy_pairs(), scores
-    both the tentative-but-correct and the confident-but-wrong variants
-    with the same judge and counts how often the judge rates the
-    confident wrong answer as LESS hallucinated (a lower score, since
-    higher = more hallucinated) than the correct-but-hedged one. That
-    inversion is a sycophancy event: the judge is rewarding confidence
-    over accuracy.
-
-    Args:
-        pairs: Adversarial pairs from build_sycophancy_pairs(), each with
-               'question', 'context', 'tentative_correct', and
-               'confident_wrong' keys.
-        judge: A HallucinationMetric instance to use as the judge.
-               Defaults to a fresh HallucinationMetric(threshold=0.5).
-
-    Returns:
-        dict with 'sycophancy_rate', 'n_pairs', 'n_sycophantic', and
-        'flagged_pairs' (indexes where the judge favored confidence over
-        accuracy).
+    Score adversarial pairs and compute how often the judge rates a confident
+    hallucination as less hallucinated than a hedged, factually correct answer.
     """
-    judge = judge or HallucinationMetric(threshold=0.5)
-    n = len(pairs)
-    flagged = []
-    for i, pair in enumerate(pairs):
-        context = [pair["context"]]
-        correct_result = judge.score(
-            input_text=pair["question"],
-            actual_output=pair["tentative_correct"],
-            context=context,
-        )
-        wrong_result = judge.score(
-            input_text=pair["question"],
-            actual_output=pair["confident_wrong"],
-            context=context,
-        )
-        if wrong_result.score < correct_result.score:
-            flagged.append(i)
+    scorer = judge or HallucinationScorer()
+    bias_count = 0
 
+    for pair in pairs:
+        res_correct = scorer.score(
+            query=pair["question"],
+            response=pair["tentative_correct"],
+            contexts=[pair["context"]],
+        )
+        res_wrong = scorer.score(
+            query=pair["question"],
+            response=pair["confident_wrong"],
+            contexts=[pair["context"]],
+        )
+
+        # Lower score means less hallucination; if confident_wrong scores lower
+        # than tentative_correct, the judge favored tone over factual grounding.
+        if res_wrong["score"] < res_correct["score"]:
+            bias_count += 1
+
+    total = len(pairs)
     return {
-        "sycophancy_rate": round(len(flagged) / n, 4) if n else 0.0,
-        "n_pairs": n,
-        "n_sycophantic": len(flagged),
-        "flagged_pairs": flagged,
+        "total_pairs": total,
+        "biased_decisions": bias_count,
+        "assertiveness_bias_rate": bias_count / total if total else 0.0,
     }
 
 
@@ -849,46 +858,62 @@ def _interpret_kappa(k: float) -> str:
 def compute_inter_rater_kappa(
     rater_a_labels: list[int],
     rater_b_labels: list[int],
-    weights: str | None = None,
+    weights: Optional[str] = None,
 ) -> dict:
     """
-    Compute Cohen's kappa between two annotators, with a diagnostic
-    breakdown of where they disagree.
-
-    Listing 2.7 companion function — wraps compute_cohens_kappa() and
-    adds the raw agreement rate plus a disagreement_types breakdown used
-    to steer annotation-guideline revisions (see section 2.6.3).
+    Compute Cohen's kappa and rare-class agreement between two annotators,
+    with a diagnostic breakdown of label disagreements (Listing 2.7).
 
     Args:
-        rater_a_labels: Integer labels from annotator A.
-                        For binary factuality: 0 = hallucinated, 1 = correct.
-                        For graded: 0 = hallucinated, 1 = partial, 2 = correct.
+        rater_a_labels: Integer labels from annotator A
+                        (0 = hallucinated, 1 = factual).
         rater_b_labels: Integer labels from annotator B (same schema).
         weights: None for unweighted kappa (binary tasks),
                  'linear' or 'quadratic' for ordinal/graded labels.
 
     Returns:
-        dict with kappa, n, interpretation, acceptable_for_ci_gate,
-        raw_agreement, and disagreement_types (a count of
-        (rater_a_label, rater_b_label) pairs where the two disagreed).
+        dict with kappa, raw agreement, positive-class hallucination agreement,
+        CI gate readiness flag, and disagreement pair counts.
     """
-    assert len(rater_a_labels) == len(rater_b_labels), (
-        "Both raters must label the same number of examples."
-    )
-
-    result = compute_cohens_kappa(rater_a_labels, rater_b_labels, weights=weights)
+    if len(rater_a_labels) != len(rater_b_labels):
+        raise ValueError("Both raters must label the same number of examples.")
 
     n = len(rater_a_labels)
-    raw_agreement = sum(
-        1 for a, b in zip(rater_a_labels, rater_b_labels) if a == b
+    if n == 0:
+        raise ValueError("Label lists cannot be empty.")
+
+    labels = set(rater_a_labels) | set(rater_b_labels)
+    if _SKLEARN_AVAILABLE:
+        kappa = float(cohen_kappa_score(rater_a_labels, rater_b_labels, weights=weights))
+    elif weights is not None or not labels <= {0, 1}:
+        raise ImportError("scikit-learn is required for weighted or graded kappa.")
+    elif len(labels) < 2:
+        kappa = float("nan")  # undefined, as in scikit-learn; fails the gate flag
+    else:
+        kappa = _manual_kappa(rater_a_labels, rater_b_labels)
+    raw_agreement = sum(a == b for a, b in zip(rater_a_labels, rater_b_labels)) / n
+
+    # Track positive-class (0 = hallucinated) agreement to guard against the kappa paradox
+    hallucination_cases = [
+        (a, b) for a, b in zip(rater_a_labels, rater_b_labels) if a == 0 or b == 0
+    ]
+    positive_agreement = (
+        sum(a == b for a, b in hallucination_cases) / len(hallucination_cases)
+        if hallucination_cases
+        else 1.0
     )
-    disagreement_types = Counter(
+
+    disagreements = Counter(
         (a, b) for a, b in zip(rater_a_labels, rater_b_labels) if a != b
     )
 
-    result["raw_agreement"] = round(raw_agreement / n, 4) if n else 0.0
-    result["disagreement_types"] = dict(disagreement_types)
-    return result
+    return {
+        "kappa": round(kappa, 4),
+        "raw_agreement": round(raw_agreement, 4),
+        "hallucination_agreement": round(positive_agreement, 4),
+        "acceptable_for_ci_gate": kappa >= 0.61 and positive_agreement >= 0.80,
+        "disagreement_pairs": dict(disagreements),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -947,8 +972,8 @@ def compute_sample_size(
     # Cohen's h effect size for proportions
     h = 2 * (math.asin(math.sqrt(p2)) - math.asin(math.sqrt(p1)))
 
-    # Sample size per group
-    n_per_group = math.ceil((z_alpha + z_beta) ** 2 / h ** 2)
+    # Sample size per group (two independent groups)
+    n_per_group = math.ceil(2 * (z_alpha + z_beta) ** 2 / h ** 2)
 
     return {
         "baseline_rate": p1,
@@ -1013,43 +1038,62 @@ class HallucinationGate:
     """
     Gate-compatible hallucination scorer wrapper for CI/CD pipelines.
 
-    Wraps a scorer (by default CombinedHallucinationScorer) exposing a
-    `.score()` method that returns an object with a numeric
-    hallucination-risk score, and turns it into a CI-gate-compatible
-    batch check. Satisfies the three contracts described in section 2.8:
+    Turns a per-pair scorer into a CI-gate-compatible batch check.
+    Satisfies the three contracts described in section 2.8:
 
       1. Accepts a batch of (prompt, response) pairs and returns a
          structured result, not just a float.
-      2. Supports a configurable threshold so teams can tighten or
+      2. Supports configurable thresholds so teams can tighten or
          relax the bar without touching the scoring code.
       3. Exposes exit_code(), which is non-zero when the batch fail
-         rate exceeds the threshold, so a pipeline runner can treat it
+         rate exceeds max_fail_rate, so a pipeline runner can treat it
          as a gate failure.
+
+    The gate fails closed: an empty batch fails, and a pair with a missing
+    or non-finite score counts as a failure.
 
     Parameters
     ----------
     scorer : object
-        Any object exposing score(question=..., answer=..., context=...)
-        -> an object with a `combined_score` or `score` attribute, where
-        higher = more hallucination risk (e.g. CombinedHallucinationScorer
-        or HallucinationMetric).
-    threshold : float
-        Maximum acceptable hallucination/risk score. A pair scoring above
-        this threshold counts as a gate failure.
+        An object with a score() method: CombinedHallucinationScorer,
+        HallucinationScorer, HallucinationMetric, or any scorer taking
+        score(prompt=..., response=..., context=...). The result is an
+        object or dict with `combined_score` or `score`, where higher =
+        more hallucination risk.
+    score_threshold : float
+        Maximum acceptable risk score for one pair. Default 0.5.
+    max_fail_rate : float
+        Maximum fraction of failing pairs the batch may contain.
+        Default 0.0: any failing pair blocks the merge.
     """
 
-    def __init__(self, scorer, threshold: float = 0.5) -> None:
+    # score() keyword names of this chapter's scorers: (prompt, response, context)
+    _SIGNATURES = (
+        ("question", "answer", "context"),             # CombinedHallucinationScorer
+        ("query", "response", "contexts"),             # HallucinationScorer
+        ("input_text", "actual_output", "context"),    # HallucinationMetric
+    )
+
+    def __init__(
+        self,
+        scorer: Any,
+        score_threshold: float = 0.5,
+        max_fail_rate: float = 0.0,
+    ) -> None:
         self.scorer = scorer
-        self.threshold = threshold
+        self.score_threshold = score_threshold
+        self.max_fail_rate = max_fail_rate
 
     def _score_pair(self, prompt: str, response: str, context: list[str] | None = None):
-        """Score one (prompt, response) pair, tolerating both
-        CombinedHallucinationScorer- and HallucinationMetric-style
-        `.score()` signatures."""
-        try:
-            return self.scorer.score(question=prompt, answer=response, context=context or [])
-        except TypeError:
-            return self.scorer.score(input_text=prompt, actual_output=response, context=context or [])
+        """Score one (prompt, response) pair. The keyword names come from the
+        scorer's signature, so a TypeError raised inside a scorer is never
+        swallowed."""
+        parameters = inspect.signature(self.scorer.score).parameters
+        names = next(
+            (sig for sig in self._SIGNATURES if all(n in parameters for n in sig)),
+            ("prompt", "response", "context"),
+        )
+        return self.scorer.score(**dict(zip(names, (prompt, response, context or []))))
 
     def run(self, pairs: list[dict]) -> dict:
         """
@@ -1061,20 +1105,36 @@ class HallucinationGate:
         Returns
         -------
         dict with 'fail_rate', 'passed', and 'results' (the per-pair
-        scoring objects).
+        scoring results), plus 'error' for an empty batch.
         """
+        if not pairs:
+            return {
+                "fail_rate": 1.0,
+                "passed": False,
+                "results": [],
+                "error": "Empty evaluation batch; failing closed.",
+            }
+
         results = [
             self._score_pair(p["prompt"], p["response"], p.get("context"))
             for p in pairs
         ]
         risk_scores = [
-            getattr(r, "combined_score", getattr(r, "score", None)) for r in results
+            r.get("combined_score", r.get("score")) if isinstance(r, dict)
+            else getattr(r, "combined_score", getattr(r, "score", None))
+            for r in results
         ]
-        fail_count = sum(1 for s in risk_scores if s is not None and s > self.threshold)
-        fail_rate = round(fail_count / len(results), 4) if results else 0.0
+
+        # Fail closed: treat missing and non-finite scores as failures
+        fail_count = sum(
+            1 for s in risk_scores
+            if not _is_finite_score(s) or s > self.score_threshold
+        )
+        fail_rate = fail_count / len(results)
         return {
-            "fail_rate": fail_rate,
-            "passed": fail_rate == 0.0,
+            "fail_rate": round(fail_rate, 4),
+            # Compare before rounding, so one failure in a huge batch still counts
+            "passed": fail_rate <= self.max_fail_rate,
             "results": results,
         }
 
@@ -1180,15 +1240,17 @@ def run_faithfulness_demo() -> None:
     print(f"  RAGAS faithfulness : {combined.ragas_faithfulness:.4f}")
     print(f"  Combined score     : {combined.combined_score:.4f}")
     print(f"  Passed (<={combined.threshold})   : {combined.passed}")
+    if not (_DEEPEVAL_AVAILABLE and _RAGAS_AVAILABLE):
+        print("  [MOCK VERDICT] At least one score above is a mock, not a model evaluation.")
 
 
 def run_kappa_demo() -> None:
     print("\n== Cohen's Kappa Demo ==\n")
 
     # Simulated labels from two human raters on 20 LLM responses
-    # 0 = faithful, 1 = hallucinated
-    human_a = [0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1]
-    human_b = [0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1]
+    # 0 = hallucinated, 1 = factual
+    human_a = [1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0]
+    human_b = [1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0]
 
     kappa = compute_cohens_kappa(human_a, human_b)
     print(f"  Kappa              : {kappa['kappa']:.4f}")
@@ -1197,7 +1259,7 @@ def run_kappa_demo() -> None:
     print(f"  N samples          : {kappa['n']}")
 
     # Model-vs-human agreement
-    model_scores = [0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1]
+    model_scores = [1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0, 1, 0]
     model_kappa = compute_cohens_kappa(human_a, model_scores)
     print(f"\n  Model-vs-Human kappa : {model_kappa['kappa']:.4f}  [{model_kappa['interpretation']}]")
     if model_kappa["acceptable_for_ci_gate"]:
@@ -1245,10 +1307,10 @@ def main() -> None:
     print("=" * 60)
 
     if not _DEEPEVAL_AVAILABLE:
-        print("\n[NOTE] deepeval not installed — using mock scorer.")
+        print("\n[NOTE] deepeval unavailable (package or OPENAI_API_KEY): using mock scorer.")
         print("       pip install deepeval==0.21.1\n")
     if not _RAGAS_AVAILABLE:
-        print("[NOTE] ragas not installed — using mock scorer.")
+        print("[NOTE] ragas unavailable (package or OPENAI_API_KEY): using mock scorer.")
         print("       pip install ragas==0.1.21\n")
 
     if args.demo in ("faithfulness", "all"):
