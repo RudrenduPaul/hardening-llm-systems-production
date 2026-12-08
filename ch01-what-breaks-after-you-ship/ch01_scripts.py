@@ -62,7 +62,7 @@ VECTOR_CHAPTER_REFERENCE: dict[str, str] = {
     "compliance_readiness": "Chapter 10",
 }
 
-# The 25 scorecard statements, five per vector, matching Listing 1.5 (section 1.7.3)
+# The 25 scorecard statements, five per vector, matching Listing 1.3 (section 1.7.3)
 # in the manuscript.
 VECTOR_QUESTIONS: dict[str, list[str]] = {
     "hallucination_containment": [
@@ -207,7 +207,7 @@ class VectorScore:
 @dataclass
 class HardeningReport:
     """
-    Self-diagnostic scorecard for LLM systems in production (Listing 1.5, section 1.7).
+    Self-diagnostic scorecard for LLM systems in production (Listing 1.3, section 1.7).
 
     Covers 25 questions across 5 hardening vectors. Each question is answered
     yes (1) or no (0). The total (0-25) drives a 3-tier Exposure classification
@@ -342,7 +342,7 @@ class HardeningReport:
         Per-vector score, gap, and chapter-reference summary, in vector order.
 
         This is the single source of truth for per-vector results —
-        HardeningReadinessReport.from_report() (Listing 1.6) consumes this
+        HardeningReadinessReport.from_report() (Listing 1.4) consumes this
         directly rather than re-deriving a second, parallel classification
         from the raw answers dict (see section 1.7.4).
         """
@@ -646,7 +646,7 @@ def main() -> None:
         classify_case_studies_demo()
 
 
-# === Listings 1.1, 1.4, 1.6 plus repo-only extras (incident tagger, property classifier) ===
+# === Listings 1.1, 1.2, 1.4 plus repo-only extras (incident tagger, property classifier) ===
 
 # ---------------------------------------------------------------------------
 # Listing 1.1: scan_llm_stack — NIST NVD CVE scanner for LLM stack libraries
@@ -849,7 +849,7 @@ def _run_scan(path: str) -> int:
 
 
 def _run_readiness_report(args: argparse.Namespace) -> int:
-    """CLI for Listing 1.6: 0 = saved, 1 = saved with a CRITICAL tier, 2 = not saved."""
+    """CLI for Listing 1.4: 0 = saved, 1 = saved with a CRITICAL tier, 2 = not saved."""
     sources = [args.answers is not None, args.interactive, args.demo is not None]
     if sum(sources) != 1 or not args.readiness_report.strip():
         # No default answers: an audit record must come from a stated source.
@@ -1168,7 +1168,7 @@ def classify_case_studies_demo() -> dict[str, tuple[IncidentTagResult, PropertyC
 
 
 # ---------------------------------------------------------------------------
-# Listing 1.4: generate_exposure_map — post-deployment exposure map generator
+# Listing 1.2: generate_exposure_map — post-deployment exposure map generator
 # Requirements: dataclasses (stdlib), typing (stdlib)
 # ---------------------------------------------------------------------------
 
@@ -1397,7 +1397,7 @@ def generate_exposure_map(
 
 
 # ---------------------------------------------------------------------------
-# Listing 1.6: HardeningReadinessReport — versioned machine-readable report
+# Listing 1.4: HardeningReadinessReport — versioned machine-readable report
 # Requirements: dataclasses (stdlib), json (stdlib), datetime (stdlib)
 # ---------------------------------------------------------------------------
 
@@ -1465,7 +1465,7 @@ class HardeningReadinessReport:
         Build a HardeningReadinessReport directly from a completed HardeningReport.
 
         Consumes the HardeningReport's own vector_results() and exposure_tier
-        (Listing 1.5) rather than re-deriving a second, parallel classification
+        (Listing 1.3) rather than re-deriving a second, parallel classification
         from the raw answers dict — the two reports must always agree, since
         this one is built from the other's own output, not a fresh computation.
 

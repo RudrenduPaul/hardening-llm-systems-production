@@ -2,7 +2,7 @@
 """
 execute_notebooks.py — Run all companion notebooks and save outputs.
 
-Usage (from companion-code/ directory):
+Usage (from the repository root):
     python3 execute_notebooks.py            # run all chapters
     python3 execute_notebooks.py ch01 ch04  # run specific chapters only
 

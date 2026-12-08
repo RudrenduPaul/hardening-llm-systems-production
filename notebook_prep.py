@@ -2,7 +2,7 @@
 """
 notebook_prep.py — Add Colab badge + setup cell to all companion notebooks.
 
-Run from companion-code/ directory:
+Run from the repository root:
     python3 notebook_prep.py
 
 What it does per notebook:
@@ -43,7 +43,7 @@ CHAPTERS: list[tuple[str, str, str]] = [
     (
         "ch04-prompt-injection-defense",
         "ch04",
-        "pydantic>=2.0",
+        "pydantic>=2.7.0,<3.0",
     ),
     (
         "ch05-rag-retrieval-security",

@@ -266,7 +266,7 @@ print(anonymized.text)
 
 ```python
 # LLM Guard: Open-source security toolset for LLM interactions
-# pip install llm-guard==0.3.12
+# pip install "llm-guard>=0.3.15,<0.4"
 from llm_guard.input_scanners import PromptInjection, Secrets
 from llm_guard.output_scanners import Sensitive
 
@@ -590,7 +590,7 @@ This is a verbatim copy of `requirements.txt` at the repository root. It stays i
 # ============================================================
 
 # Chapter cross-reference:
-# Ch1:  requests, pydantic
+# Ch1:  requests
 # Ch2:  deepeval, ragas, datasets, scipy, scikit-learn, openai
 # Ch3:  deepeval, ragas, langchain, openai
 # Ch4:  llm-guard, pydantic, openai, pytest (sentence-transformers/scikit-learn/numpy for the
@@ -633,7 +633,7 @@ pgvector>=0.3.0,<1.0
 # ============================================================
 guardrails-ai==0.5.0
 nemoguardrails==0.9.0
-llm-guard==0.3.12
+llm-guard>=0.3.15,<0.4
 presidio-analyzer==2.2.354
 presidio-anonymizer==2.2.354
 spacy==3.7.4

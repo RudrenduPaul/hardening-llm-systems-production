@@ -12,7 +12,7 @@
 # ============================================================
 
 # Chapter cross-reference:
-# Ch1:  requests, pydantic
+# Ch1:  requests
 # Ch2:  deepeval, ragas, datasets, scipy, scikit-learn, openai
 # Ch3:  deepeval, ragas, langchain, openai
 # Ch4:  llm-guard, pydantic, openai, pytest (sentence-transformers/scikit-learn/numpy for the

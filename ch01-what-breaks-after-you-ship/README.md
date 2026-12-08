@@ -20,7 +20,7 @@ Build the **HardeningReport** self-diagnostic scorecard: a 25-question framework
 - **tag_incident**: TF-IDF cosine-similarity tagger that maps a production incident description to one of four GenAI failure archetypes
 - **classify_incident**: keyword-count classifier identifying which of four GenAI risk properties (non-determinism, open-ended output, emergent behavior, instruction-following) drove a given incident
 - **generate_exposure_map**: generates the post-deployment exposure map for a team, flagging coverage gaps, governance gaps, and a compliance single point of failure; run `python ch01_scripts.py --exposure-map rag --ml-engineer Ana --pii`
-- **HardeningReadinessReport**: versioned JSON readiness report built directly from a completed `HardeningReport`'s own scores and exposure tier (Listing 1.6, section 1.7.4); saved to dated filenames for CI comparison and Annex IV audit trails; run `python ch01_scripts.py --readiness-report <deployment-id> --answers <answers.json> --output-dir <dir>` (exit 1 on a CRITICAL tier, 2 if no report was saved)
+- **HardeningReadinessReport**: versioned JSON readiness report built directly from a completed `HardeningReport`'s own scores and exposure tier (Listing 1.4, section 1.7.4); saved to dated filenames for CI comparison and Annex IV audit trails; run `python ch01_scripts.py --readiness-report <deployment-id> --answers <answers.json> --output-dir <dir>` (exit 1 on a CRITICAL tier, 2 if no report was saved)
 
 ## Prerequisites
 
