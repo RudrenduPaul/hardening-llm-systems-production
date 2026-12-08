@@ -95,6 +95,10 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -c "import sys; sys.path.insert(0, 'ch11-hardening-stack-pr-gate'); import ch11_scripts; print('ch11 OK')"
 
+      - name: Check that optional libraries import (no silent mock fallback)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python -c "import deepeval, ragas, datasets, openai, llm_guard, litellm, presidio_analyzer, sentence_transformers; print('imports OK')"
+
       - name: Run chapter demos offline
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
