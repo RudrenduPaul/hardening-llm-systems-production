@@ -192,7 +192,7 @@ class AnnexIVPackage:
     alert_thresholds: dict = field(default_factory=dict)
     human_oversight_design: str = ""
 
-    # Risk management (Annex IV, point 4)
+    # Risk management (Annex IV, point 5)
     risk_categories_addressed: list = field(default_factory=list)
     red_team_report_path: str = ""
     bias_assessment_path: str = ""

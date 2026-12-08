@@ -192,7 +192,6 @@ def build_guardrails_ai_rag_pipeline(
     Validators applied:
       - ValidLength: output must be between 20 and 2000 chars
       - ToxicLanguage: reask if toxic content detected
-      - ProfanityFree: reask if profanity detected
 
     Returns a guardrails.Guard object.
     Requires: guardrails-ai==0.6.8, openai>=1.30.0,<2.0
@@ -393,7 +392,7 @@ def litellm_completion(
 class PresidioMiddleware:
     """
     ASGI middleware that scrubs PII from LLM request bodies and responses
-    using Microsoft Presidio before they reach the LLM or the client.
+    using Presidio (originally from Microsoft) before they reach the LLM or the client.
 
     Entities detected (default): PERSON, EMAIL_ADDRESS, PHONE_NUMBER,
     CREDIT_CARD, US_SSN, IBAN_CODE, IP_ADDRESS, LOCATION.

@@ -15,7 +15,7 @@ Assemble the six hardening layers built across Chapters 2–10 into a single PR-
 - **`get_nemo_guardrails_app()`** (Listing 11.1b): FastAPI app wrapping NeMo Guardrails with the Colang config for jailbreak, off-topic, and PII-leakage rails
 - **`build_guardrails_ai_rag_pipeline()` / `run_guardrails_ai_rag()`** (Listing 11.2): Guardrails AI validator pipeline that enforces a JSON schema and re-asks on toxic or malformed RAG output
 - **`write_litellm_proxy_config()` / `get_litellm_client()` / `litellm_completion()`** (Listing 11.3): LiteLLM proxy config and client with latency-based routing and fallback across three models
-- **`PresidioMiddleware`**: ASGI middleware that scrubs PII from request and response bodies using Microsoft Presidio before they reach the LLM or the client
+- **`PresidioMiddleware`**: ASGI middleware that scrubs PII from request and response bodies using Presidio (originally from Microsoft) before they reach the LLM or the client
 - **`setup_observability()` / `trace_llm_call()`** (Listing 11.4): OpenTelemetry span + Langfuse generation wiring for every LLM call
 - **`CIHardeningOrchestrator`**: runs the deepeval suite and a Garak adversarial probe run, writes a combined `ci-hardening-report.json`
 - **`StackLatencyProfiler`** (Listing 11.5): per-layer P50/P99 latency measurement across the six request-path layers
