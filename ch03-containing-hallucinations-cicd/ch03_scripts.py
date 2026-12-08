@@ -20,12 +20,13 @@ Implements:
   - GitHub Actions YAML generation helper
 
 Requirements:
-    openai>=1.0.0,<2.0
-    deepeval==0.21.71
-    ragas==0.2.15
-    scikit-learn>=1.3.0,<2.0
-    scipy>=1.11.0,<2.0
-    pydantic==2.7.1        # optional — GateConfig falls back to a dataclass
+    openai>=1.35.0,<2.0
+    deepeval>=0.21.71,<0.22
+    sentry-sdk>=2.0,<3.0   # deepeval 0.21 does not import with sentry-sdk 3
+    ragas>=0.2.15,<0.3
+    scikit-learn>=1.5.0,<2.0
+    scipy>=1.13.0,<2.0
+    pydantic>=2.7.0,<3.0   # optional: GateConfig falls back to a dataclass
                             # if pydantic isn't installed, so the script
                             # stays importable without the full ML stack
 
@@ -119,7 +120,9 @@ class HallucinationCheckGate:
         Minimum acceptable mean faithfulness score (0–1). Default 0.80.
     scorer : callable, optional
         A function (question, answer, context) -> float. If None, uses
-        the mock scorer suitable for dry runs and unit tests.
+        the mock scorer suitable for dry runs and unit tests. Higher is
+        better. Wrap a risk scorer (higher is worse), such as chapter 2's
+        CombinedHallucinationScorer, in `faithfulness_from_risk`.
     exit_on_fail : bool
         If True (default), calls sys.exit(1) on gate failure. Set to False
         in tests to avoid exiting the process.
@@ -163,14 +166,17 @@ class HallucinationCheckGate:
         details = []
         for sample in test_suite:
             try:
-                score = self.scorer(
+                score = float(self.scorer(
                     sample["question"],
                     sample["answer"],
                     sample["context"],
-                )
+                ))
+                # NaN and out-of-range scores must not lift the mean
+                if not 0.0 <= score <= 1.0:
+                    raise ValueError(f"scorer returned an invalid score: {score}")
                 details.append({
                     "question": sample["question"][:80],
-                    "score": round(float(score), 4),
+                    "score": round(score, 4),
                     "passed": score >= self.threshold,
                 })
             except Exception as exc:
@@ -236,8 +242,8 @@ class HallucinationCheckGate:
         Deterministic mock faithfulness score.
 
         Returns the Jaccard similarity between answer tokens and context tokens.
-        Real deployment must replace this with the CombinedHallucinationScorer
-        from Chapter 2.
+        A production deployment must replace this, for example with chapter 2's
+        CombinedHallucinationScorer wrapped in `faithfulness_from_risk`.
         """
         ctx_tokens = set(
             w.lower() for passage in context for w in passage.split()
@@ -248,6 +254,29 @@ class HallucinationCheckGate:
         intersection = ctx_tokens & ans_tokens
         union = ctx_tokens | ans_tokens
         return len(intersection) / len(union)
+
+
+def faithfulness_from_risk(risk_scorer: Any) -> Callable:
+    """
+    Adapt chapter 2's CombinedHallucinationScorer to HallucinationCheckGate.
+
+    `risk_scorer.score(question, answer, context)` returns an object whose
+    `combined_score` is higher for MORE hallucination. The gate passes on a
+    HIGH mean score, so the adapter returns 1 - combined_score. Passing
+    combined_score through unchanged would let hallucinated output pass.
+    A result flagged `mock` raises, so the gate counts it as a failed case.
+
+        gate = HallucinationCheckGate(
+            scorer=faithfulness_from_risk(CombinedHallucinationScorer())
+        )
+    """
+    def scorer(question: str, answer: str, context: list[str]) -> float:
+        result = risk_scorer.score(question, answer, context)
+        if getattr(result, "mock", False):
+            raise ValueError("scorer returned a mock result; install it and set its API key")
+        return 1.0 - result.combined_score
+
+    return scorer
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +339,7 @@ class RerunAttempt:
     passed: bool
     hallucination_rate: float
     n_samples: int
+    upper_bound: float = 1.0
 
 
 @dataclass
@@ -324,6 +354,8 @@ class CIGateResult:
     baseline_drift_detected: bool = False
     baseline_drift_amount: Optional[float] = None
     warning: Optional[str] = None
+    failing_cases: list[dict] = field(default_factory=list)
+    upper_bound: float = 1.0
 
     @property
     def summary_line(self) -> str:
@@ -333,7 +365,8 @@ class CIGateResult:
             if self.baseline_drift_detected else ""
         )
         return (
-            f"[{status}] rate={self.final_rate:.4f} threshold={self.threshold} "
+            f"[{status}] rate={self.final_rate:.4f} "
+            f"upper_bound={self.upper_bound:.4f} threshold={self.threshold} "
             f"attempts={len(self.attempts)} passes={self.pass_count}/"
             f"{len(self.attempts)}{drift}"
         )
@@ -352,7 +385,8 @@ class HallucinationCIGate:
        its own. The gate runs up to `config.max_reruns + 1` attempts, each
        on a fresh sample slice, and requires `config.rerun_pass_count`
        passes. When that count is 2 or more, a second attempt runs even if
-       the first one passed.
+       the first one passed. An attempt passes only when the one-sided 95%
+       Wilson upper bound on its rate is at or below `config.threshold`.
     3. Baseline drift detection (section 3.7.3) — the gate persists the
        hallucination rate from the most recent full run to `baseline_file`
        and flags a shift bigger than `baseline_drift_threshold` as a
@@ -369,14 +403,22 @@ class HallucinationCIGate:
         1 is fully hallucinated. If None, uses a deterministic mock scorer
         (1 - Jaccard token overlap with context) suitable for dry runs.
         Real deployment replaces this with the CombinedHallucinationScorer
-        from chapter 2.
+        from chapter 2: pass
+        `lambda q, a, c: ensemble.score(q, a, c).combined_score`.
+        A scorer may also return (score, reason); the reason is written to
+        the report for failing cases.
     """
+
+    Z_ONE_SIDED_95 = 1.6449
+    MAX_FAILING_CASES = 5
 
     def __init__(
         self,
         config: GateConfig,
         scorer: Optional[Callable] = None,
     ) -> None:
+        if not 1 <= config.rerun_pass_count <= config.max_reruns + 1:
+            raise ValueError("rerun_pass_count must be between 1 and max_reruns + 1.")
         self.config = config
         self.scorer = scorer or self._mock_hallucination_rate_scorer
 
@@ -430,29 +472,49 @@ class HallucinationCIGate:
             return golden_dataset[start:start + size]
         return golden_dataset[start:] + golden_dataset[: (start + size) - n]
 
-    def _run_once(self, golden_dataset: list[dict], attempt_index: int) -> float:
+    @classmethod
+    def wilson_upper_bound(cls, rate: float, n: int) -> float:
         """
-        Score one fresh sample slice and return the mean hallucination rate.
+        One-sided 95% Wilson score upper bound on a rate seen in n samples
+        (section 3.7.1). For scores between 0 and 1, rather than pass/fail
+        labels, the bound errs on the strict side.
+        """
+        if n <= 0 or not 0.0 <= rate <= 1.0:
+            return 1.0
+        z = cls.Z_ONE_SIDED_95
+        centre = rate + z * z / (2 * n)
+        margin = z * math.sqrt(rate * (1 - rate) / n + z * z / (4 * n * n))
+        return min(1.0, (centre + margin) / (1 + z * z / n))
+
+    def _score_case(self, item: dict) -> dict:
+        """Score one case. An invalid score counts as fully hallucinated."""
+        output = self.scorer(item["question"], item["answer"], item["context"])
+        reason = None
+        if isinstance(output, tuple):
+            output, reason = output
+        score = float(output)
+        if not 0.0 <= score <= 1.0:
+            score, reason = 1.0, f"scorer returned an invalid score: {output}"
+        return {"question": item["question"][:200], "score": score, "reason": reason}
+
+    def _run_once(self, golden_dataset: list[dict], attempt_index: int) -> list[dict]:
+        """
+        Score one fresh sample slice and return the per-case results.
 
         Scoring runs on a thread pool sized by `config.concurrency`
         (section 3.1.2): each `self.scorer(...)` call is dispatched to a
-        worker thread, so `concurrency` real API calls (or, for the mock
-        scorer, real function calls) are in flight at once instead of
-        running the sample strictly one at a time. Threads, not asyncio,
-        because `scorer` is a plain synchronous callable — swapping in
+        worker thread, so up to `concurrency` calls are in flight at once
+        instead of running the sample one at a time. Threads, not asyncio,
+        because `scorer` is a plain synchronous callable. Swapping in
         `asyncio.gather` under a `Semaphore(config.concurrency)` is the
         right move if you replace the scorer with an async client.
         """
         sample = self._fresh_sample(golden_dataset, attempt_index)
         if not sample:
-            return 1.0
+            return []
         max_workers = max(1, min(self.config.concurrency, len(sample)))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            scores = list(pool.map(
-                lambda item: self.scorer(item["question"], item["answer"], item["context"]),
-                sample,
-            ))
-        return round(sum(scores) / len(scores), 4)
+            return list(pool.map(self._score_case, sample))
 
     def run_with_rerun_policy(self, golden_dataset: list[dict]) -> CIGateResult:
         """
@@ -468,15 +530,29 @@ class HallucinationCIGate:
         attempts: list[RerunAttempt] = []
         pass_count = 0
         fail_count = 0
+        failing: dict[str, dict] = {}
 
         for i in range(total_attempts):
-            rate = self._run_once(golden_dataset, i)
-            passed = rate <= self.config.threshold
+            cases = self._run_once(golden_dataset, i)
+            n = len(cases)
+            rate = sum(c["score"] for c in cases) / n if n else 1.0
+            upper = self.wilson_upper_bound(rate, n)
+            passed = n > 0 and upper <= self.config.threshold
+            for case in cases:
+                if case["score"] > self.config.threshold:
+                    failing.setdefault(case["question"], {
+                        "question": case["question"],
+                        "score": round(case["score"], 4),
+                        "reason": case["reason"] or (
+                            f"hallucination score is above {self.config.threshold}"
+                        ),
+                    })
             attempts.append(RerunAttempt(
                 attempt_number=i + 1,
                 passed=passed,
-                hallucination_rate=rate,
-                n_samples=min(self.config.sample_size, len(golden_dataset)),
+                hallucination_rate=round(rate, 4),
+                n_samples=n,
+                upper_bound=round(upper, 4),
             ))
             pass_count += 1 if passed else 0
             fail_count += 0 if passed else 1
@@ -514,6 +590,8 @@ class HallucinationCIGate:
             baseline_drift_detected=drift_detected,
             baseline_drift_amount=drift_amount,
             warning=warning,
+            failing_cases=list(failing.values())[: self.MAX_FAILING_CASES],
+            upper_bound=attempts[-1].upper_bound if attempts else 1.0,
         )
 
     # ------------------------------------------------------------------
@@ -567,8 +645,14 @@ class HallucinationCIGate:
             status = "PASS" if a.passed else "FAIL"
             print(
                 f"  Attempt {a.attempt_number}: [{status}] "
-                f"rate={a.hallucination_rate:.4f} n={a.n_samples}"
+                f"rate={a.hallucination_rate:.4f} "
+                f"upper_bound={a.upper_bound:.4f} n={a.n_samples}"
             )
+        if result.failing_cases:
+            print("\n  Failing cases (first few):")
+            for case in result.failing_cases:
+                print(f"    score={case['score']:.4f}  Q: {case['question'][:60]}")
+                print(f"      reason: {case['reason']}")
         if result.baseline_drift_detected:
             print(
                 f"\n  BASELINE DRIFT WARNING: rate shifted "
@@ -604,9 +688,12 @@ class HallucinationCIGate:
                     "passed": a.passed,
                     "hallucination_rate": a.hallucination_rate,
                     "n_samples": a.n_samples,
+                    "upper_bound": a.upper_bound,
                 }
                 for a in result.attempts
             ],
+            "upper_bound": result.upper_bound,
+            "failing_cases": result.failing_cases,
             "baseline_drift_detected": result.baseline_drift_detected,
             "baseline_drift_amount": result.baseline_drift_amount,
             "warning": result.warning,
@@ -660,8 +747,9 @@ def evaluate_prompt_version(
     scorer : callable, optional
         Function (question, answer, context) -> float, hallucination-rate
         direction (0 = grounded, 1 = hallucinated). If None, uses
-        `HallucinationCIGate._mock_hallucination_rate_scorer`. Replace with
-        the `CombinedHallucinationScorer` from chapter 2 for production use.
+        `HallucinationCIGate._mock_hallucination_rate_scorer`. For production
+        use, pass chapter 2's ensemble as
+        `lambda q, a, c: ensemble.score(q, a, c).combined_score`.
     """
     fn = completion_fn or _mock_completion
     score_fn = scorer or HallucinationCIGate._mock_hallucination_rate_scorer
@@ -1327,7 +1415,7 @@ def canary_window_sizing(
     """
     if not _SCIPY_AVAILABLE:
         raise ImportError(
-            "canary_window_sizing requires scipy (pip install scipy>=1.11.0)"
+            'canary_window_sizing requires scipy (pip install "scipy>=1.13.0,<2.0")'
         )
 
     p1 = baseline_rate
@@ -1377,7 +1465,6 @@ on:
       - "config/**"
 
 env:
-  OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
   HALLUCINATION_THRESHOLD: "0.80"   # Fail build if mean score < 0.80
   TEST_SUITE_PATH: "tests/hallucination/test_suite.json"
 
@@ -1400,15 +1487,25 @@ jobs:
       - name: Install evaluation dependencies
         run: |
           pip install --upgrade pip
-          pip install deepeval==0.21.71 ragas==0.2.15 \\
-                      "scikit-learn>=1.3.0" "scipy>=1.11.0" "openai>=1.0.0"
+          pip install "deepeval>=0.21.71,<0.22" "ragas>=0.2.15,<0.3" \\
+                      "sentry-sdk>=2.0,<3.0" "datasets>=2.20.0,<4.0" \\
+                      "pyarrow>=17.0,<21.0" "numpy>=1.26.4,<2.0" \\
+                      "langchain>=0.3.27,<0.4" "langchain-community>=0.3.21,<0.4" \\
+                      "langchain-openai>=0.2.0,<0.4" "openai>=1.35.0,<2.0" \\
+                      "scikit-learn>=1.5.0,<2.0" "scipy>=1.13.0,<2.0"
 
       - name: Run hallucination gate
         # Paths follow the companion repo layout. test_suite.json is a small
         # static sample scored by the mock scorer: replace both before relying
         # on this check. In your own repo, adjust or drop working-directory.
         working-directory: ch03-containing-hallucinations-cicd
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}   # this step only
         run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::OPENAI_API_KEY is missing (fork PRs get no secrets). Failing closed."
+            exit 1
+          fi
           python ch03_scripts.py --gate \\
             --threshold ${{ env.HALLUCINATION_THRESHOLD }} \\
             --suite ${{ env.TEST_SUITE_PATH }}
@@ -1487,9 +1584,11 @@ def _demo_ci_gate() -> None:
     """
     Demo for the complete CI/CD gate (Listing 3.7): configuration
     management via GateConfig, the re-run policy (section 3.7.2), and
-    baseline drift detection (section 3.7.3), run end to end against the
-    same DEMO_TEST_SUITE used by the other demos.
+    baseline drift detection (section 3.7.3), run end to end against
+    grounded copies of the DEMO_TEST_SUITE questions.
     """
+    # Grounded copies of the demo questions, so the first run can pass
+    grounded = [{**s, "answer": " ".join(s["context"])} for s in DEMO_TEST_SUITE]
     tmp_dir = tempfile.mkdtemp(prefix="ch03_gate_demo_")
     baseline_path = str(Path(tmp_dir) / "baseline.json")
 
@@ -1510,22 +1609,22 @@ def _demo_ci_gate() -> None:
     )
 
     # First run: no baseline on disk yet, so no drift check fires.
-    result = gate.run_with_rerun_policy(DEMO_TEST_SUITE)
+    result = gate.run_with_rerun_policy(grounded)
     gate.report(result)
     gate.write_report(result)
     gate.update_baseline(result.final_rate)
     print(f"  Baseline written: {result.final_rate:.4f} -> {baseline_path}")
 
     # Second run: simulate a model/provider change that shifts the rate.
-    # Same data, but a scorer biased +0.35 higher — this should trip the
+    # Same data, but a scorer biased +0.70 higher. This should trip the
     # baseline-drift warning from section 3.7.3 rather than read as a
     # plain prompt regression.
     def _drifted_scorer(question, answer, context):
         base = HallucinationCIGate._mock_hallucination_rate_scorer(question, answer, context)
-        return round(min(base + 0.35, 1.0), 4)
+        return round(min(base + 0.70, 1.0), 4)
 
     drift_gate = HallucinationCIGate(config, scorer=_drifted_scorer)
-    drift_result = drift_gate.run_with_rerun_policy(DEMO_TEST_SUITE)
+    drift_result = drift_gate.run_with_rerun_policy(grounded)
     print("\n  --- Second run: simulated model/provider change ---")
     drift_gate.report(drift_result)
 
@@ -1643,6 +1742,26 @@ def main() -> None:
             print(f"    [{i}] [{status}] {claim.claim}")
         print("  Note: token overlap can mark a contradiction as supported if it shares words.")
 
+        retail = pipeline.decompose(
+            "Items can be returned within 30 days of purchase. "
+            "We offer free return shipping on all orders over $50. "
+            "We also have a 14-day price-match guarantee.",
+            context=[
+                "Acme Corp accepts returns within 30 days of purchase for any reason.",
+                "Defective items may be returned within 90 days with proof of defect.",
+            ],
+        )
+        negation = pipeline.decompose(
+            "Bereavement discounts can be applied retroactively.",
+            context=["Bereavement discounts must be requested before travel "
+                     "and cannot be applied retroactively."],
+        )
+        for title, demo in (("Retail example", retail), ("Negation (false claim)", negation)):
+            print(f"\n  {title}:")
+            for claim in demo.claims:
+                status = "SUPPORTED" if claim.supported else "UNSUPPORTED"
+                print(f"    [{status}] {claim.claim}")
+
     if args.shadow or run_all:
         print("\n--- Shadow Traffic Demo ---")
         harness = ShadowTrafficHarness(
@@ -1698,7 +1817,7 @@ def main() -> None:
                   f"canary_qph={large_shift['canary_qph']} "
                   f"window_hours={large_shift['window_hours']}")
         else:
-            print("  scipy not installed — skipping (pip install scipy>=1.11.0)")
+            print('  scipy not installed, skipping (pip install "scipy>=1.13.0,<2.0")')
 
     if args.gen_yaml or run_all:
         print_github_actions_yaml()

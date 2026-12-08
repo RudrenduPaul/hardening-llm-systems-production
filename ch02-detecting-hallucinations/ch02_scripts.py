@@ -8,19 +8,21 @@ Implements:
   - BERTScore computation
   - HallucinationScorer wrapper around deepeval (plus HallucinationMetric adapter)
   - RAGAS faithfulness scoring pipeline
-  - CombinedHallucinationScorer (ensemble of both)
+  - CombinedHallucinationScorer (blocks when either scorer breaches its limit)
   - LLM-as-judge assertiveness-bias calibration
   - Inter-rater reliability via Cohen's kappa
   - Statistical power analysis for sample size planning
   - HallucinationGate: CI/CD gate-compatible scorer wrapper
 
 Requirements:
-    deepeval==0.21.1
-    ragas==0.1.21
+    deepeval>=0.21.71,<0.22
+    sentry-sdk>=2.0,<3.0
+    ragas>=0.2.15,<0.3
     scikit-learn>=1.5.0,<2.0
     scipy>=1.13.0,<2.0
     numpy>=1.26.4,<2.0
     bert-score>=0.3.13,<1.0
+    torch>=2.0.0,<3.0
     datasets>=2.20.0,<4.0
     openai>=1.35.0,<2.0
 
@@ -42,6 +44,7 @@ import sys
 import warnings
 from collections import Counter
 from dataclasses import dataclass, field
+from statistics import NormalDist
 from typing import Any, Optional
 
 # Suppress verbose library warnings in demo output
@@ -262,6 +265,7 @@ class HallucinationResult:
     passed: bool
     reason: str
     metric_name: str = "HallucinationMetric"
+    mock: bool = False    # True when no model produced the score
 
 
 class HallucinationScorer:
@@ -288,7 +292,8 @@ class HallucinationScorer:
             )
 
     def score(self, query: str, response: str, contexts: list[str]) -> dict:
-        """Score one response. Returns a dict with score, passed, reason."""
+        """Score one response. Returns a dict with score, passed, reason.
+        Mock results also carry mock=True, which HallucinationGate rejects."""
         if not _DEEPEVAL_AVAILABLE:
             return self._mock_score(response, contexts)
 
@@ -324,6 +329,7 @@ class HallucinationScorer:
             "score": score,
             "passed": score <= self.threshold,
             "reason": "[MOCK: deepeval unavailable (package or OPENAI_API_KEY)]",
+            "mock": True,
         }
 
 
@@ -372,6 +378,7 @@ class HallucinationMetric:
             score=result["score"],
             passed=result["passed"],
             reason=result["reason"] or "No reason provided",
+            mock=result.get("mock", False),
         )
 
     def batch_score(
@@ -430,7 +437,7 @@ def score_hallucination_deepeval(
         threshold: Maximum hallucination score allowed to pass.
 
     Returns:
-        dict with keys: score, passed, reason
+        dict with keys: score, passed, reason (plus mock=True for mock scores)
     """
     metric = HallucinationMetric(threshold=threshold, model="gpt-4o")
     result = metric.score(
@@ -438,7 +445,10 @@ def score_hallucination_deepeval(
         actual_output=actual_output,
         context=context_documents,
     )
-    return {"score": result.score, "passed": result.passed, "reason": result.reason}
+    output = {"score": result.score, "passed": result.passed, "reason": result.reason}
+    if result.mock:
+        output["mock"] = True
+    return output
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +462,7 @@ class RAGASFaithfulnessResult:
     answer_relevancy_score: Optional[float]
     context_recall_score: Optional[float]
     n_samples: int
+    mock: bool = False    # True when no model produced the scores
 
 
 class RAGASPipeline:
@@ -531,7 +542,11 @@ class RAGASPipeline:
             metric_objects.append(context_recall)
 
         result = ragas_evaluate(dataset, metrics=metric_objects)
-        result_dict = result.to_pandas().mean(numeric_only=True).to_dict()
+        # skipna=False: ragas returns NaN for a row it could not score, and
+        # that row must not drop out of the mean
+        result_dict = (
+            result.to_pandas().mean(numeric_only=True, skipna=False).to_dict()
+        )
 
         return RAGASFaithfulnessResult(
             faithfulness_score=round(result_dict.get("faithfulness", 0.0), 4),
@@ -550,6 +565,7 @@ class RAGASPipeline:
             answer_relevancy_score=0.75,
             context_recall_score=None,
             n_samples=n,
+            mock=True,
         )
 
 
@@ -576,69 +592,63 @@ def score_faithfulness_ragas(
                   the corresponding question/answer pair.
 
     Returns:
-        dict with 'faithfulness' (the dataset-mean faithfulness score)
-        and 'n_samples' (the number of samples evaluated).
+        dict with 'faithfulness' (the dataset-mean faithfulness score, NaN
+        if any sample could not be scored) and 'n_samples', plus mock=True
+        for a mock score.
     """
     pipeline = RAGASPipeline(metrics=["faithfulness"])
     result = pipeline.evaluate(questions=questions, answers=answers, contexts=contexts)
-    return {"faithfulness": result.faithfulness_score, "n_samples": result.n_samples}
+    output = {"faithfulness": result.faithfulness_score, "n_samples": result.n_samples}
+    if result.mock:
+        output["mock"] = True
+    return output
 
 
 # ---------------------------------------------------------------------------
-# 5. CombinedHallucinationScorer — ensemble of deepeval + RAGAS (section 2.5.3)
+# 5. CombinedHallucinationScorer: deepeval OR RAGAS blocks (section 2.5.3)
 # ---------------------------------------------------------------------------
 
 @dataclass
 class CombinedScore:
-    """Ensemble hallucination score combining deepeval and RAGAS."""
+    """Per-scorer diagnostics plus the either-scorer-blocks verdict."""
     deepeval_score: float          # 0-1; higher = more hallucinated
     ragas_faithfulness: float      # 0-1; higher = more faithful (inverse polarity)
-    combined_score: float          # 0-1; higher = higher hallucination risk
-    passed: bool                   # True when combined_score <= threshold
-    threshold: float
-    weights: tuple[float, float]   # (deepeval_weight, ragas_weight)
+    combined_score: float          # worst case: max(deepeval, 1 - faithfulness)
+    passed: bool                   # False when either scorer breaches its limit
+    threshold: float               # highest deepeval score allowed
+    min_faithfulness: float        # lowest RAGAS faithfulness allowed
+    mock: bool = False             # True when either score is a mock
     details: dict = field(default_factory=dict)
 
 
 class CombinedHallucinationScorer:
     """
-    Weighted ensemble of deepeval HallucinationMetric and RAGAS faithfulness.
+    Run the deepeval hallucination check and RAGAS faithfulness on one pair.
 
-    Using two independent metrics reduces single-point-of-failure risk: each
-    metric uses a different decomposition strategy, so their agreement gives
-    stronger evidence of faithfulness than either alone.
+    A pair is blocked when either scorer breaches its own limit (logical OR).
+    The two scores are never averaged, because a clean result from one scorer
+    must not offset a failure from the other. combined_score is the worse of
+    the two risks, so a threshold applied to it keeps the same OR behavior.
 
     Parameters
     ----------
-    deepeval_weight : float
-        Weight assigned to the deepeval score (0–1). Default 0.6.
-    ragas_weight : float
-        Weight assigned to RAGAS faithfulness (0–1). Default 0.4.
-        deepeval_weight + ragas_weight must equal 1.0.
     threshold : float
-        Maximum acceptable combined risk score to pass (0 = no risk,
-        1 = maximum risk, so lower is better). Default 0.7.
+        Highest deepeval hallucination score allowed. Default 0.5.
+    min_faithfulness : float
+        Lowest RAGAS faithfulness allowed. Default 0.8.
     deepeval_model : str
         Judge model for deepeval. Default "gpt-4o".
     """
 
     def __init__(
         self,
-        deepeval_weight: float = 0.6,
-        ragas_weight: float = 0.4,
-        threshold: float = 0.7,
+        threshold: float = 0.5,
+        min_faithfulness: float = 0.8,
         deepeval_model: str = "gpt-4o",
     ) -> None:
-        if not math.isclose(deepeval_weight + ragas_weight, 1.0, rel_tol=1e-6):
-            raise ValueError(
-                f"deepeval_weight ({deepeval_weight}) + ragas_weight ({ragas_weight}) "
-                f"must sum to 1.0"
-            )
-        self.weights = (deepeval_weight, ragas_weight)
         self.threshold = threshold
-        self._de_metric = HallucinationMetric(
-            threshold=threshold, model=deepeval_model
-        )
+        self.min_faithfulness = min_faithfulness
+        self._deepeval = HallucinationScorer(threshold=threshold, model=deepeval_model)
         self._ragas = RAGASPipeline(metrics=["faithfulness"])
 
     def score(
@@ -649,7 +659,7 @@ class CombinedHallucinationScorer:
         ground_truth: str | None = None,
     ) -> CombinedScore:
         """
-        Score a single QA pair with the ensemble.
+        Score a single QA pair with both scorers.
 
         Parameters
         ----------
@@ -660,46 +670,41 @@ class CombinedHallucinationScorer:
         context : list[str]
             Retrieved context chunks.
         ground_truth : str, optional
-            Reference answer (improves RAGAS scoring when available).
+            Reference answer, passed through to the RAGAS dataset.
 
         Returns
         -------
-        CombinedScore with individual and ensemble scores.
+        CombinedScore with both scores and the verdict.
         """
-        de_result = self._de_metric.score(
-            input_text=question,
-            actual_output=answer,
-            context=context,
-        )
-
-        gts = [ground_truth] if ground_truth else None
-        ragas_result = self._ragas.evaluate(
+        de = self._deepeval.score(query=question, response=answer, contexts=context)
+        ragas = self._ragas.evaluate(
             questions=[question],
             answers=[answer],
             contexts=[context],
-            ground_truths=gts,
+            ground_truths=[ground_truth] if ground_truth else None,
         )
 
-        # deepeval's score is already "higher = more hallucinated." RAGAS
-        # faithfulness is "higher = more faithful," so it must be inverted
-        # to (1 - faithfulness) before combining, or the two signals point
-        # in opposite directions and the sum is meaningless.
-        combined = (
-            self.weights[0] * de_result.score
-            + self.weights[1] * (1 - ragas_result.faithfulness_score)
-        )
-        combined = round(combined, 4)
+        # deepeval is "higher = more hallucinated" and RAGAS faithfulness is
+        # "higher = more faithful", so RAGAS risk is 1 - faithfulness.
+        de_score, faithfulness_score = de["score"], ragas.faithfulness_score
+        usable = _is_finite_score(de_score) and _is_finite_score(faithfulness_score)
+        deepeval_ok = usable and bool(de["passed"]) and de_score <= self.threshold
+        ragas_ok = usable and faithfulness_score >= self.min_faithfulness
 
         return CombinedScore(
-            deepeval_score=de_result.score,
-            ragas_faithfulness=ragas_result.faithfulness_score,
-            combined_score=combined,
-            passed=_is_finite_score(combined) and combined <= self.threshold,
+            deepeval_score=de_score,
+            ragas_faithfulness=faithfulness_score,
+            combined_score=(
+                max(de_score, 1 - faithfulness_score) if usable else float("nan")
+            ),
+            passed=deepeval_ok and ragas_ok,
             threshold=self.threshold,
-            weights=self.weights,
+            min_faithfulness=self.min_faithfulness,
+            mock=bool(de.get("mock", False)) or ragas.mock,
             details={
-                "deepeval_reason": de_result.reason,
-                "deepeval_passed": de_result.passed,
+                "deepeval_reason": de["reason"],
+                "deepeval_passed": deepeval_ok,
+                "ragas_passed": ragas_ok,
             },
         )
 
@@ -741,6 +746,7 @@ def measure_assertiveness_bias(
     """
     Score adversarial pairs and compute how often the judge rates a confident
     hallucination as less hallucinated than a hedged, factually correct answer.
+    Raises ValueError if the judge returns no usable score for a pair.
     """
     scorer = judge or HallucinationScorer()
     bias_count = 0
@@ -756,6 +762,9 @@ def measure_assertiveness_bias(
             response=pair["confident_wrong"],
             contexts=[pair["context"]],
         )
+
+        if not all(_is_finite_score(r["score"]) for r in (res_correct, res_wrong)):
+            raise ValueError("The judge returned no usable score; calibration is invalid.")
 
         # Lower score means less hallucination; if confident_wrong scores lower
         # than tentative_correct, the judge favored tone over factual grounding.
@@ -782,8 +791,9 @@ def compute_cohens_kappa(
     """
     Compute Cohen's kappa between two human (or model) raters.
 
-    Use this to validate that your automated metric agrees with human
-    judgements before trusting it as a CI gate.
+    A descriptive statistic only. For the CI-gate decision use
+    compute_inter_rater_kappa(), which also checks agreement on the
+    hallucinated class.
 
     Parameters
     ----------
@@ -794,7 +804,7 @@ def compute_cohens_kappa(
 
     Returns
     -------
-    dict with 'kappa', 'interpretation', and 'n' keys.
+    dict with 'kappa', 'n', and 'interpretation' keys.
 
     Interpretation guide
     --------------------
@@ -812,6 +822,8 @@ def compute_cohens_kappa(
         )
 
     if not _SKLEARN_AVAILABLE:
+        if weights is not None or not set(rater_a) | set(rater_b) <= {0, 1}:
+            raise ImportError("scikit-learn is required for weighted or graded kappa.")
         # Compute kappa manually (binary case only)
         kappa = _manual_kappa(rater_a, rater_b)
     else:
@@ -821,7 +833,6 @@ def compute_cohens_kappa(
         "kappa": round(kappa, 4),
         "n": len(rater_a),
         "interpretation": _interpret_kappa(kappa),
-        "acceptable_for_ci_gate": kappa >= 0.61,
     }
 
 
@@ -949,8 +960,9 @@ def compute_sample_size(
 
     Notes
     -----
-    Uses the two-proportion z-test formula. For LLM evaluations, treat the
-    baseline model and candidate model as two independent groups.
+    Uses the two-proportion z-test formula with pooled variance under the
+    null hypothesis. For LLM evaluations, treat the baseline model and
+    candidate model as two independent groups.
     """
     p1 = baseline_rate
     p2 = baseline_rate + minimum_detectable_effect
@@ -963,17 +975,21 @@ def compute_sample_size(
         z_alpha = float(_scipy_stats.norm.ppf(1 - alpha / 2))
         z_beta = float(_scipy_stats.norm.ppf(power))
     else:
-        # Approximations for common values
-        _z_table = {0.05: 1.96, 0.01: 2.576, 0.10: 1.645}
-        _z_power = {0.80: 0.842, 0.90: 1.282, 0.95: 1.645}
-        z_alpha = _z_table.get(alpha, 1.96)
-        z_beta = _z_power.get(power, 0.842)
+        z_alpha = NormalDist().inv_cdf(1 - alpha / 2)
+        z_beta = NormalDist().inv_cdf(power)
 
-    # Cohen's h effect size for proportions
+    # Cohen's h effect size for proportions (reported, not used for n)
     h = 2 * (math.asin(math.sqrt(p2)) - math.asin(math.sqrt(p1)))
 
-    # Sample size per group (two independent groups)
-    n_per_group = math.ceil(2 * (z_alpha + z_beta) ** 2 / h ** 2)
+    # Sample size per group (two independent groups, pooled variance)
+    pooled = (p1 + p2) / 2
+    n_per_group = math.ceil(
+        (
+            z_alpha * math.sqrt(2 * pooled * (1 - pooled))
+            + z_beta * math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))
+        ) ** 2
+        / (p2 - p1) ** 2
+    )
 
     return {
         "baseline_rate": p1,
@@ -1049,8 +1065,10 @@ class HallucinationGate:
          rate exceeds max_fail_rate, so a pipeline runner can treat it
          as a gate failure.
 
-    The gate fails closed: an empty batch fails, and a pair with a missing
-    or non-finite score counts as a failure.
+    The gate fails closed: an empty batch fails, a pair with a missing or
+    non-finite score counts as a failure, a pair the scorer itself rejects
+    (passed is False) counts as a failure, and a batch containing mock
+    scores fails unless allow_mock=True.
 
     Parameters
     ----------
@@ -1065,6 +1083,8 @@ class HallucinationGate:
     max_fail_rate : float
         Maximum fraction of failing pairs the batch may contain.
         Default 0.0: any failing pair blocks the merge.
+    allow_mock : bool
+        Accept mock scores. For offline dry runs only. Default False.
     """
 
     # score() keyword names of this chapter's scorers: (prompt, response, context)
@@ -1079,10 +1099,12 @@ class HallucinationGate:
         scorer: Any,
         score_threshold: float = 0.5,
         max_fail_rate: float = 0.0,
+        allow_mock: bool = False,
     ) -> None:
         self.scorer = scorer
         self.score_threshold = score_threshold
         self.max_fail_rate = max_fail_rate
+        self.allow_mock = allow_mock
 
     def _score_pair(self, prompt: str, response: str, context: list[str] | None = None):
         """Score one (prompt, response) pair. The keyword names come from the
@@ -1095,6 +1117,22 @@ class HallucinationGate:
         )
         return self.scorer.score(**dict(zip(names, (prompt, response, context or []))))
 
+    @staticmethod
+    def _read(result: Any, key: str, default: Any = None) -> Any:
+        """Read a field from a dict result or an object result."""
+        if isinstance(result, dict):
+            return result.get(key, default)
+        return getattr(result, key, default)
+
+    def _failed(self, result: Any) -> bool:
+        risk = self._read(result, "combined_score", self._read(result, "score"))
+        verdict = self._read(result, "passed")
+        return (
+            not _is_finite_score(risk)
+            or not risk <= self.score_threshold
+            or (verdict is not None and not verdict)
+        )
+
     def run(self, pairs: list[dict]) -> dict:
         """
         Run the gate over a batch of (prompt, response) pairs.
@@ -1105,7 +1143,8 @@ class HallucinationGate:
         Returns
         -------
         dict with 'fail_rate', 'passed', and 'results' (the per-pair
-        scoring results), plus 'error' for an empty batch.
+        scoring results), plus 'error' when the batch is empty or holds
+        mock scores that are not allowed.
         """
         if not pairs:
             return {
@@ -1119,27 +1158,20 @@ class HallucinationGate:
             self._score_pair(p["prompt"], p["response"], p.get("context"))
             for p in pairs
         ]
-        risk_scores = [
-            r.get("combined_score", r.get("score")) if isinstance(r, dict)
-            else getattr(r, "combined_score", getattr(r, "score", None))
-            for r in results
-        ]
-
-        # Fail closed: treat missing and non-finite scores as failures
-        fail_count = sum(
-            1 for s in risk_scores
-            if not _is_finite_score(s) or s > self.score_threshold
-        )
-        fail_rate = fail_count / len(results)
-        return {
+        fail_rate = sum(self._failed(r) for r in results) / len(results)
+        outcome = {
             "fail_rate": round(fail_rate, 4),
             # Compare before rounding, so one failure in a huge batch still counts
             "passed": fail_rate <= self.max_fail_rate,
             "results": results,
         }
+        if not self.allow_mock and any(self._read(r, "mock", False) for r in results):
+            outcome["passed"] = False
+            outcome["error"] = "Mock scores in the batch; failing closed."
+        return outcome
 
     def exit_code(self, result: dict) -> int:
-        """Return 0 (success) if the gate passed, 1 (failure) otherwise —
+        """Return 0 (success) if the gate passed, 1 (failure) otherwise:
         the code a CI/CD pipeline step checks to decide whether to block
         the merge."""
         return 0 if result["passed"] else 1
@@ -1224,11 +1256,7 @@ def run_faithfulness_demo() -> None:
     print(f"  Samples evaluated      : {ragas_result.n_samples}")
 
     print("\n== CombinedHallucinationScorer Demo ==\n")
-    scorer = CombinedHallucinationScorer(
-        deepeval_weight=0.6,
-        ragas_weight=0.4,
-        threshold=0.7,
-    )
+    scorer = CombinedHallucinationScorer(threshold=0.5, min_faithfulness=0.8)
     sample = DEMO_SAMPLES[3]  # The Shakespeare hallucination
     combined = scorer.score(
         question=sample["input"],
@@ -1238,10 +1266,23 @@ def run_faithfulness_demo() -> None:
     )
     print(f"  deepeval score     : {combined.deepeval_score:.4f}")
     print(f"  RAGAS faithfulness : {combined.ragas_faithfulness:.4f}")
-    print(f"  Combined score     : {combined.combined_score:.4f}")
-    print(f"  Passed (<={combined.threshold})   : {combined.passed}")
+    print(f"  Worst-case risk    : {combined.combined_score:.4f}")
+    print(f"  deepeval ok (<={combined.threshold})        : {combined.details['deepeval_passed']}")
+    print(f"  RAGAS ok (>={combined.min_faithfulness})           : {combined.details['ragas_passed']}")
+    print(f"  Passed (both must hold)      : {combined.passed}")
     if not (_DEEPEVAL_AVAILABLE and _RAGAS_AVAILABLE):
         print("  [MOCK VERDICT] At least one score above is a mock, not a model evaluation.")
+
+    print("\n== HallucinationGate Demo ==\n")
+    gate = HallucinationGate(scorer)
+    outcome = gate.run(
+        [{"prompt": s["input"], "response": s["actual_output"], "context": s["context"]}
+         for s in DEMO_SAMPLES]
+    )
+    print(f"  Fail rate : {outcome['fail_rate']}")
+    print(f"  Passed    : {outcome['passed']}  (exit code {gate.exit_code(outcome)})")
+    if "error" in outcome:
+        print(f"  Reason    : {outcome['error']}")
 
 
 def run_kappa_demo() -> None:
@@ -1255,15 +1296,17 @@ def run_kappa_demo() -> None:
     kappa = compute_cohens_kappa(human_a, human_b)
     print(f"  Kappa              : {kappa['kappa']:.4f}")
     print(f"  Interpretation     : {kappa['interpretation']}")
-    print(f"  Acceptable for CI  : {kappa['acceptable_for_ci_gate']}")
     print(f"  N samples          : {kappa['n']}")
+    listing = compute_inter_rater_kappa(human_a, human_b)
+    print(f"  Halluc. agreement  : {listing['hallucination_agreement']:.4f}")
+    print(f"  Acceptable for CI  : {listing['acceptable_for_ci_gate']}")
 
     # Model-vs-human agreement
     model_scores = [1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0, 1, 0]
     model_kappa = compute_cohens_kappa(human_a, model_scores)
     print(f"\n  Model-vs-Human kappa : {model_kappa['kappa']:.4f}  [{model_kappa['interpretation']}]")
-    if model_kappa["acceptable_for_ci_gate"]:
-        print("  => Model agreement is substantial enough to use as a CI gate.")
+    if compute_inter_rater_kappa(human_a, model_scores)["acceptable_for_ci_gate"]:
+        print("  => Model agreement meets both bars to use as a CI gate.")
     else:
         print("  => Model agreement is too low. Increase human validation before deploying as CI gate.")
 
@@ -1272,9 +1315,9 @@ def run_power_demo() -> None:
     print("\n== Power Analysis Demo ==\n")
 
     scenarios = [
-        (0.15, 0.05),   # 15% baseline, detect 5pp improvement
-        (0.15, 0.10),   # 15% baseline, detect 10pp improvement
-        (0.30, 0.05),   # 30% baseline, detect 5pp improvement
+        (0.15, 0.05),   # 15% baseline, detect 5pp increase
+        (0.15, 0.10),   # 15% baseline, detect 10pp increase
+        (0.30, 0.05),   # 30% baseline, detect 5pp increase
     ]
 
     for baseline, mde in scenarios:
@@ -1308,10 +1351,10 @@ def main() -> None:
 
     if not _DEEPEVAL_AVAILABLE:
         print("\n[NOTE] deepeval unavailable (package or OPENAI_API_KEY): using mock scorer.")
-        print("       pip install deepeval==0.21.1\n")
+        print('       pip install "deepeval>=0.21.71,<0.22"\n')
     if not _RAGAS_AVAILABLE:
         print("[NOTE] ragas unavailable (package or OPENAI_API_KEY): using mock scorer.")
-        print("       pip install ragas==0.1.21\n")
+        print('       pip install "ragas>=0.2.15,<0.3"\n')
 
     if args.demo in ("faithfulness", "all"):
         run_faithfulness_demo()

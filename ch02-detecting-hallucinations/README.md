@@ -1,6 +1,6 @@
 # Chapter 2: Detecting Hallucinations Before Your Users Do
 
-Build a production hallucination detection pipeline that combines deepeval's `HallucinationMetric` and RAGAS faithfulness scoring into a unified ensemble scorer with statistical reliability guarantees.
+Build a production hallucination detection pipeline that combines deepeval's `HallucinationMetric` and RAGAS faithfulness scoring into a unified scorer that blocks when either metric fails, with statistical power planning.
 
 ## Main chapter code
 
@@ -13,7 +13,8 @@ Build a production hallucination detection pipeline that combines deepeval's `Ha
 
 - **HallucinationScorer**: thin wrapper around deepeval with normalized interface (`HallucinationMetric` adapts it for batch use)
 - **RAGASPipeline**: sentence-level claim decomposition and entailment checking
-- **CombinedHallucinationScorer**: ensemble averaging with configurable weights
+- **CombinedHallucinationScorer**: blocks when either metric breaches its own limit (no averaging)
+- **HallucinationGate**: batch CI gate that fails closed, including on mock scores unless `allow_mock=True`
 - **Inter-rater reliability**: Cohen's kappa validates metric agreement before deploying
 - **Statistical power analysis**: minimum sample size calculator for hallucination regression suites
 - **Score distribution visualization**: histograms for production dashboards
@@ -22,6 +23,8 @@ Build a production hallucination detection pipeline that combines deepeval's `Ha
 
 ```bash
 pip install -r ../requirements.txt
+# optional: live BERTScore (Listing 2.2) and the ROUGE snippet in section 2.4
+pip install "bert-score>=0.3.13,<1.0" "torch>=2.0.0,<3.0" "rouge-score>=0.1.2,<0.2"
 ```
 
 > **No API key required for the notebook demo**: when a package or `OPENAI_API_KEY` is unavailable, the examples fall back to mock scorers, whose results are not model evaluations. With both present, the scoring cells call the OpenAI API and incur cost.

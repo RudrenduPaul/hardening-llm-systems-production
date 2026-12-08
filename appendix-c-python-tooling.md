@@ -420,7 +420,7 @@ result = run_pipeline("What is hallucination?")
 
 ```python
 # deepeval: The LLM evaluation framework
-# pip install deepeval==0.21.7
+# pip install 'deepeval>=0.21.71,<0.22'
 from deepeval.metrics import HallucinationMetric, ToxicityMetric
 from deepeval.test_case import LLMTestCase
 import deepeval
@@ -443,7 +443,7 @@ print(f"Hallucination score: {hallucination.score:.3f} (passed: {hallucination.i
 
 ```python
 # RAGAS: Evaluation framework for RAG pipelines
-# pip install ragas==0.1.21
+# pip install 'ragas>=0.2.15,<0.3'
 from ragas import evaluate
 from ragas.metrics import faithfulness, answer_relevancy, context_recall
 from datasets import Dataset
@@ -519,7 +519,7 @@ presidio-analyzer==2.2.354   # PII detection
 presidio-anonymizer==2.2.354
 litellm==1.35.0              # LLM gateway
 langfuse==2.28.0             # observability
-deepeval==0.21.7             # evaluation in CI
+deepeval>=0.21.71,<0.22             # evaluation in CI
 garak==0.10.0                # red-teaming in CI
 ```
 
@@ -532,7 +532,7 @@ guardrails-ai==0.5.0         # output schema validation
 presidio-analyzer==2.2.354
 litellm==1.35.0
 arize-phoenix==4.5.0         # observability + RAG evaluation
-ragas==0.1.21                # RAG evaluation in CI
+ragas>=0.2.15,<0.3                # RAG evaluation in CI
 garak==0.10.0
 ```
 
@@ -547,7 +547,7 @@ presidio-analyzer==2.2.354
 litellm==1.35.0
 langfuse==2.28.0
 opentelemetry-sdk==1.21.0    # agent span instrumentation
-deepeval==0.21.7
+deepeval>=0.21.71,<0.22
 pyrit==0.6.0                 # agent red-teaming in CI
 garak==0.10.0
 ```
@@ -643,8 +643,8 @@ spacy==3.7.4
 # ============================================================
 garak==0.10.0
 pyrit==0.6.0
-deepeval==0.21.7
-ragas==0.1.21
+deepeval>=0.21.71,<0.22
+ragas>=0.2.15,<0.3
 datasets>=2.20.0,<3.0
 
 # ============================================================

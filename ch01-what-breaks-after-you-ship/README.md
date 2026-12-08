@@ -12,21 +12,22 @@ Build the **HardeningReport** self-diagnostic scorecard: a 25-question framework
 ## What this chapter builds
 
 - **HardeningReport**: 25-question scorecard across 5 hardening vectors (Hallucination containment, Adversarial hardening, Agentic safety, Data leakage prevention, Compliance readiness: section 1.7)
-- **Exposure tiers**: Critical exposure (0-10) / Partial hardening (11-18) / Defensible posture (19-25), the 3-tier scoring from section 1.7.3
+- **Exposure tiers**: Critical exposure (0-10) / Partial hardening (11-18) / Defensible posture (19-25), the 3-tier scoring from section 1.7.2
 - **Prioritized remediation plan**: sorted by vector score, not by vector order
 - **JSON export**: machine-readable output for governance dashboards and JIRA ticket generators
 - **Score tracking over time**: simulate scorecard runs before launch, after model updates, after incidents
-- **Threat model vocabulary (§1.8)**: system boundary (5 layers), asset inventory, actor taxonomy, and failure class table that every subsequent chapter assumes
 - **scan_llm_stack**: queries NIST NVD API v2 for known CVEs by library name and returns a list of `CVEFinding` sorted with KEV-flagged items first; run `python ch01_scripts.py --scan <requirements file>` (needs `requests`)
 - **tag_incident**: TF-IDF cosine-similarity tagger that maps a production incident description to one of four GenAI failure archetypes
 - **classify_incident**: keyword-count classifier identifying which of four GenAI risk properties (non-determinism, open-ended output, emergent behavior, instruction-following) drove a given incident
-- **generate_exposure_map**: generates the post-deployment exposure map for a team, detecting coverage gaps and single points of failure per hardening vector
-- **HardeningReadinessReport**: versioned JSON readiness report built directly from a completed `HardeningReport`'s own scores and exposure tier (Listing 1.6, section 1.7.5); saved to dated filenames for CI comparison and Annex IV audit trails
+- **generate_exposure_map**: generates the post-deployment exposure map for a team, flagging coverage gaps, governance gaps, and a compliance single point of failure; run `python ch01_scripts.py --exposure-map rag --ml-engineer Ana --pii`
+- **HardeningReadinessReport**: versioned JSON readiness report built directly from a completed `HardeningReport`'s own scores and exposure tier (Listing 1.6, section 1.7.4); saved to dated filenames for CI comparison and Annex IV audit trails; run `python ch01_scripts.py --readiness-report <deployment-id> --answers <answers.json> --output-dir <dir>` (exit 1 on a CRITICAL tier, 2 if no report was saved)
 
 ## Prerequisites
 
-- Python 3.9+
-- No external packages: this chapter uses the standard library only
+- Python 3.10 or later (the repository's `requirements.txt` targets 3.10 to 3.12)
+- The scorecard, exposure map, and readiness report use the standard library only
+- `--scan` needs `requests`: `pip install "requests>=2.33.0,<3.0"`
+- Optional: the incident tagger needs `pip install "scikit-learn>=1.5.0,<2.0"`; the notebook chart needs `pip install "matplotlib>=3.9.0,<4.0"`
 
 ## Key concepts
 
@@ -42,3 +43,5 @@ Build the **HardeningReport** self-diagnostic scorecard: a 25-question framework
 cd ch01-what-breaks-after-you-ship
 jupyter notebook ch01_notebook.ipynb
 ```
+
+The answers file for `--readiness-report` maps question IDs to booleans, for example `{"HC1": true, "HC2": false}`. A file written by `--export` also works. Unanswered questions count as gaps.

@@ -17,24 +17,24 @@ Build a multi-layer defense-in-depth architecture against prompt injection, cove
 - **`embedding_detector`**: optional semantic-similarity injection check (sentence-transformers + scikit-learn) that catches paraphrased attacks a keyword filter misses (section 4.5.2)
 - **`PermissionSet`**: statically declared, verified permission set (`allowed_reads`/`allowed_writes`/`allowed_network_calls`) with `CUSTOMER_SUPPORT_PERMISSIONS` and `FINANCIAL_REPORTING_PERMISSIONS` demonstration instances (section 4.6.1)
 - **`ScopeToken` + `PrivilegeScopedLLMClient`**: OAuth-style scope tokens; strips any tool whose required scope isn't granted before the request reaches the model (listing 4.2)
-- **`OutputExfiltrationFilter`**: post-generation scan for URLs, base64 blobs, credentials, and PII in model output (listing 4.3)
+- **`OutputExfiltrationFilter`**: post-generation scan for URLs (blocked unless they match your full-URL allowlist), base64 blobs, credentials, PII, and a system prompt canary (listing 4.3)
 - **`BlastRadiusLimiter`**: rate limiting and confirmation gates for high-impact tool actions (listing 4.4)
 - **`CapabilityToken` + `CapabilityRuntime`**: simplified CaMeL-inspired capability tokens issued and validated by a trusted runtime the model never sees (listing 4.5)
 - **`PromptInjectionDetector`**: two-layer detection pipeline: regex heuristics plus an optional LLM Guard scanner (listing 4.6)
-- **`InjectionDefensePipeline`**: composable chain: validate tools → check scope token → detect injection → apply blast-radius limits → filter output
+- **`InjectionDefensePipeline`**: composable chain: validate tools → detect injection → check scope token → apply blast-radius limits → filter output
 - **pytest gate**: `ch04_injection_tests.py` covers blocked and allowed scenarios across every component above
 
 ## Prerequisites
 
 ```bash
-pip install "pydantic>=2.0"
+pip install "pydantic>=2.7.0,<3.0" "pytest>=8.2.0,<9.0"
 ```
 
 Optional, for the two components that degrade gracefully without them:
 
 ```bash
-pip install llm-guard==0.3.12                          # PromptInjectionDetector layer 2
-pip install sentence-transformers==2.6.0 scikit-learn   # embedding_detector (section 4.5.2)
+pip install "llm-guard>=0.3.15,<0.4"   # PromptInjectionDetector layer 2 (Python 3.12 or lower)
+pip install "sentence-transformers>=2.6.0,<6.0" "scikit-learn>=1.5.0,<2.0"   # embedding_detector (section 4.5.2)
 ```
 
 > **No API key required**: all defense components validate structure and patterns; no LLM calls needed.

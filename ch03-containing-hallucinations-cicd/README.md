@@ -24,7 +24,9 @@ Wire the hallucination detection pipeline from Chapter 2 into a GitHub Actions C
 ## Prerequisites
 
 ```bash
-pip install openai deepeval==0.21.71 ragas==0.2.15 scikit-learn scipy pydantic
+pip install "openai>=1.35.0,<2.0" "scikit-learn>=1.5.0,<2.0" "scipy>=1.13.0,<2.0" "pydantic>=2.7.0,<3.0"
+# For the live deepeval and ragas scorers, use the pinned set at the repo root:
+pip install -r ../requirements.txt -c ../constraints.txt
 ```
 
 > **No API key required for the demos**: `SelfConsistencyChecker` and `ClaimDecompositionPipeline` fall back to mock/rule-based generators when `OPENAI_API_KEY` isn't set. `evaluate_prompt_version` uses a mock completion unless you pass `completion_fn`, and `HallucinationCheckGate` / `HallucinationCIGate` use a deterministic mock scorer unless you pass `scorer`. `canary_window_sizing` requires `scipy`.
@@ -33,7 +35,9 @@ pip install openai deepeval==0.21.71 ragas==0.2.15 scikit-learn scipy pydantic
 
 | Concept | Description |
 |---------|-------------|
-| Re-run policy | Absorbs LLM-as-judge flakiness: a single failing run doesn't block the merge on its own (section 3.7.2) |
+| Re-run policy | Absorbs LLM-as-judge flakiness: by default the merge needs two passing runs out of three, so one passing run is not enough and one failing run does not block (section 3.7.2) |
+| Confidence bound | A `HallucinationCIGate` run passes only when the one-sided 95% Wilson upper bound on the rate is at or below the threshold (section 3.7.1) |
+| Failing-case report | The JSON report lists the first few cases above the threshold with score and reason (section 3.7.4) |
 | Baseline drift detection | Flags a large rate shift as a likely model/provider change: pin the previous snapshot or evaluate the new one as a candidate (section 3.7.3) |
 | Shadow traffic | Compares a candidate guardrail configuration against production on logged traffic before any user sees its output (section 3.6) |
 
@@ -51,7 +55,7 @@ python ch03_scripts.py --canary-sizing  # canary window power-analysis demo
 python ch03_scripts.py --gen-yaml    # print the GitHub Actions YAML
 ```
 
-`--gate` exits with code 1 when the mean score is below `--threshold`. [`tests/hallucination/test_suite.json`](tests/hallucination/test_suite.json) is a small passing sample for wiring up the workflow; its answers copy the context, so replace it with your own test cases and a production scorer:
+`--gate` exits with code 1 when the mean score is below `--threshold`. [`tests/hallucination/test_suite.json`](tests/hallucination/test_suite.json) is a small passing sample for wiring up the workflow; its answers copy the context, so replace it with your own test cases and a production scorer. For chapter 2's `CombinedHallucinationScorer`, where higher means more risk, wrap it in `faithfulness_from_risk`. The generated workflow fails closed when `OPENAI_API_KEY` is missing:
 
 ```bash
 python ch03_scripts.py --gate --suite tests/hallucination/test_suite.json

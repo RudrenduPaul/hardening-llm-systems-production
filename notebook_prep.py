@@ -33,12 +33,12 @@ CHAPTERS: list[tuple[str, str, str]] = [
     (
         "ch02-detecting-hallucinations",
         "ch02",
-        "deepeval==0.21.7 ragas==0.1.21 matplotlib",
+        "'deepeval>=0.21.71,<0.22' 'ragas>=0.2.15,<0.3' matplotlib",
     ),
     (
         "ch03-containing-hallucinations-cicd",
         "ch03",
-        "deepeval==0.21.7 matplotlib",
+        "'deepeval>=0.21.71,<0.22' matplotlib",
     ),
     (
         "ch04-prompt-injection-defense",

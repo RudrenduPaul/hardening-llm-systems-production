@@ -10,16 +10,18 @@ LLM-powered system to get a 0-25 exposure score and a prioritized remediation pl
 incidents occur in production.
 
 Requirements:
-    python>=3.9
-    dataclasses (stdlib)
-    json (stdlib)
-    argparse (stdlib)
+    python>=3.10 (the root requirements.txt targets >=3.10,<3.13)
+    Scorecard, exposure map, and readiness report: standard library only
+    --scan: requests>=2.33.0,<3.0
+    Incident tagger (optional): scikit-learn>=1.5.0,<2.0
 
 Usage:
     python ch01_scripts.py
     python ch01_scripts.py --interactive
     python ch01_scripts.py --export report.json
     python ch01_scripts.py --scan requirements.txt   (needs requests; reads NVD_API_KEY)
+    python ch01_scripts.py --exposure-map rag --ml-engineer Ana --security-engineer Ben --pii
+    python ch01_scripts.py --readiness-report my-bot-prod --answers answers.json --output-dir reports
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from typing import Literal, Optional
 # ---------------------------------------------------------------------------
 
 class Exposure(str, Enum):
-    """The three exposure tiers from section 1.7.3, keyed to the 0-25 total score."""
+    """The three exposure tiers from section 1.7.2, keyed to the 0-25 total score."""
     CRITICAL = "Critical exposure"
     PARTIAL = "Partial hardening"
     DEFENSIBLE = "Defensible posture"
@@ -60,8 +62,8 @@ VECTOR_CHAPTER_REFERENCE: dict[str, str] = {
     "compliance_readiness": "Chapter 10",
 }
 
-# The 25 scorecard statements, five per vector, matching Listing 1.5 (section 1.7.2)
-# in the manuscript exactly.
+# The 25 scorecard statements, five per vector, matching Listing 1.5 (section 1.7.3)
+# in the manuscript.
 VECTOR_QUESTIONS: dict[str, list[str]] = {
     "hallucination_containment": [
         "Automated factuality evaluation (deepeval, RAGAS, or equivalent) runs against a maintained golden dataset before each release.",
@@ -209,7 +211,7 @@ class HardeningReport:
 
     Covers 25 questions across 5 hardening vectors. Each question is answered
     yes (1) or no (0). The total (0-25) drives a 3-tier Exposure classification
-    (Critical exposure / Partial hardening / Defensible posture, section 1.7.3)
+    (Critical exposure / Partial hardening / Defensible posture, section 1.7.2)
     and a prioritized remediation plan targeting the most dangerous gaps first.
 
     Usage
@@ -312,7 +314,7 @@ class HardeningReport:
 
     @property
     def total_score(self) -> int:
-        """Total points: 1 per 'yes' answer, out of 25 (section 1.7.3)."""
+        """Total points: 1 per 'yes' answer, out of 25 (section 1.7.2)."""
         return sum(vs.yes_count for vs in self._compute_vector_scores().values())
 
     @property
@@ -322,7 +324,7 @@ class HardeningReport:
     @property
     def exposure_tier(self) -> Exposure:
         """
-        3-tier exposure classification from the 0-25 total score (section 1.7.3):
+        3-tier exposure classification from the 0-25 total score (section 1.7.2):
         0-10 Critical exposure, 11-18 Partial hardening, 19-25 Defensible posture.
         """
         if self.total_score >= 19:
@@ -342,7 +344,7 @@ class HardeningReport:
         This is the single source of truth for per-vector results —
         HardeningReadinessReport.from_report() (Listing 1.6) consumes this
         directly rather than re-deriving a second, parallel classification
-        from the raw answers dict (see section 1.7.5).
+        from the raw answers dict (see section 1.7.4).
         """
         scores = self._compute_vector_scores()
         return [
@@ -514,7 +516,7 @@ def demo_report(scenario: str = "mixed") -> HardeningReport:
         return report
 
     # Mixed scenario: a realistic early-production LLM system. Total = 11/25,
-    # which lands in the "Partial hardening" tier (11-18, section 1.7.3).
+    # which lands in the "Partial hardening" tier (11-18, section 1.7.2).
     mixed_answers: dict[str, bool] = {
         # Hallucination containment: CI check, RAG grounding, and threshold
         # exist; no continuous production sampling, no rollback plan.
@@ -573,10 +575,60 @@ def main() -> None:
         default=None,
         help="Scan a requirements file against NVD and CISA KEV. Exit 1 on a KEV hit, 2 on error.",
     )
+    parser.add_argument(
+        "--exposure-map",
+        choices=["chat", "rag", "agent", "api"],
+        default=None,
+        help="Print the post-deployment exposure map for this deployment type.",
+    )
+    for role in ("ml-engineer", "security-engineer", "data-engineer",
+                 "platform-engineer", "compliance-lead"):
+        parser.add_argument(f"--{role}", metavar="NAME", default=None,
+                            help="Owner name, used with --exposure-map.")
+    parser.add_argument("--pii", action="store_true",
+                        help="With --exposure-map: PII can reach model inputs or outputs.")
+    parser.add_argument("--rag", action="store_true",
+                        help="With --exposure-map: the system retrieves documents.")
+    parser.add_argument("--agent", action="store_true",
+                        help="With --exposure-map: the system calls tools.")
+    parser.add_argument(
+        "--readiness-report",
+        metavar="DEPLOYMENT_ID",
+        default=None,
+        help="Save a versioned readiness report. Needs --answers, --interactive, or --demo. "
+             "Exit 1 on a CRITICAL tier, 2 on error.",
+    )
+    parser.add_argument("--answers", metavar="PATH", default=None,
+                        help="JSON answers for --readiness-report: {\"HC1\": true, ...} or an --export file.")
+    parser.add_argument("--output-dir", metavar="DIR", default=".",
+                        help="Directory for --readiness-report files (default: current directory).")
+    parser.add_argument("--assessor", metavar="NAME", default=None,
+                        help="Assessor name recorded with --answers.")
     args = parser.parse_args()
 
-    if args.scan:
+    modes = [m for m in (args.scan, args.exposure_map, args.readiness_report) if m is not None]
+    if len(modes) > 1:
+        parser.error("use only one of --scan, --exposure-map, --readiness-report")
+
+    if args.scan is not None:
         sys.exit(_run_scan(args.scan))
+
+    if args.exposure_map is not None:
+        roles = TeamRoles(
+            ml_engineer=args.ml_engineer or None,
+            security_engineer=args.security_engineer or None,
+            data_engineer=args.data_engineer or None,
+            platform_engineer=args.platform_engineer or None,
+            compliance_lead=args.compliance_lead or None,
+        )
+        print(generate_exposure_map(
+            args.exposure_map, roles,
+            pii_in_context=args.pii, uses_rag=args.rag, has_agent=args.agent,
+        ).summary())
+        return
+
+    if args.readiness_report is not None:
+        sys.exit(_run_readiness_report(args))
 
     if args.interactive:
         report = HardeningReport.run_interactive()
@@ -642,7 +694,7 @@ class CVEFinding:
     cve_id: str
     is_kev: bool           # True if in CISA Known Exploited Vulnerabilities catalog
     description: str
-    cvss_score: Optional[float]
+    cvss_score: float | None
     severity: str          # "CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE"
     published: str
 
@@ -794,6 +846,37 @@ def _run_scan(path: str) -> int:
         print(f"[KEV] {f.library}: {f.cve_id} ({f.severity}, CVSS {f.cvss_score})")
     print(f"[NVD] {len(libraries)} libraries, {len(findings)} keyword matches, {len(kev)} KEV-flagged.")
     return 1 if kev else 0
+
+
+def _run_readiness_report(args: argparse.Namespace) -> int:
+    """CLI for Listing 1.6: 0 = saved, 1 = saved with a CRITICAL tier, 2 = not saved."""
+    sources = [args.answers is not None, args.interactive, args.demo is not None]
+    if sum(sources) != 1 or not args.readiness_report.strip():
+        # No default answers: an audit record must come from a stated source.
+        print("[report] Give a deployment ID and one of --answers, --interactive, --demo.",
+              file=sys.stderr)
+        return 2
+    try:
+        if args.answers is not None:
+            with open(args.answers, encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and "answers" in data:
+                data = data["answers"]
+            if not isinstance(data, dict):
+                raise ValueError("answers must be a JSON object of question ID to true/false")
+            report = HardeningReport.score_from_dict(data, assessor=args.assessor or "Unknown")
+        elif args.interactive:
+            report = HardeningReport.run_interactive()
+        else:
+            report = demo_report(args.demo)
+        os.makedirs(args.output_dir, exist_ok=True)
+        readiness = HardeningReadinessReport.from_report(report, args.readiness_report)
+        readiness.save(args.output_dir)
+    except (OSError, ValueError, TypeError, EOFError) as exc:
+        print(f"[report] Report not saved: {exc}", file=sys.stderr)
+        return 2
+    print(f"[report] {readiness.total_score}/{readiness.max_score}, tier {readiness.exposure_tier}")
+    return 1 if readiness.exposure_tier == "CRITICAL" else 0
 
 
 # ---------------------------------------------------------------------------
@@ -1020,8 +1103,7 @@ def classify_incident(incident_text: str) -> PropertyClassification:
 
 # ---------------------------------------------------------------------------
 # Case-study demo (repo-only extra): run tag_incident and classify_incident
-# against the four chapter case studies. This is what section
-# 1.4 and 1.5.5 mean by "run the __main__ block on the four case studies."
+# against the four chapter case studies.
 # ---------------------------------------------------------------------------
 
 _CASE_STUDY_INCIDENTS: dict[str, str] = {
