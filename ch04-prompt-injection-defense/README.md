@@ -20,7 +20,7 @@ Build a multi-layer defense-in-depth architecture against prompt injection, cove
 - **`OutputExfiltrationFilter`**: post-generation scan for URLs (blocked unless they match your full-URL allowlist), base64 blobs, credentials, PII, and a system prompt canary (listing 4.3)
 - **`BlastRadiusLimiter`**: rate limiting and confirmation gates for high-impact tool actions (listing 4.4)
 - **`CapabilityToken` + `CapabilityRuntime`**: simplified CaMeL-inspired capability tokens issued and validated by a trusted runtime the model never sees (listing 4.5)
-- **`PromptInjectionDetector`**: two-layer detection pipeline: regex heuristics plus an optional LLM Guard scanner (listing 4.6)
+- **`PromptInjectionDetector`**: two-layer detection pipeline: regex heuristics plus an optional LLM Guard scanner (listing 4.6). The LLM Guard repository was archived in July 2026 and is no longer maintained
 - **`InjectionDefensePipeline`**: composable chain: validate tools → detect injection → check scope token → apply blast-radius limits → filter output
 - **pytest gate**: `ch04_injection_tests.py` covers blocked and allowed scenarios across every component above
 

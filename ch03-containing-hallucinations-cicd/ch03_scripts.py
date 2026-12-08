@@ -1476,10 +1476,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -1514,7 +1514,7 @@ jobs:
 
       - name: Upload gate report
         if: always()   # upload even on failure so engineers can debug
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hallucination-gate-report
           path: ch03-containing-hallucinations-cicd/gate_report.json

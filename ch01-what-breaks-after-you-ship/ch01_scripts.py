@@ -76,7 +76,7 @@ VECTOR_QUESTIONS: dict[str, list[str]] = {
         "An automated red-team scan (Garak, PyRIT, Promptfoo, or equivalent) ran against the current production endpoint in the past 90 days.",
         "Privilege separation is implemented: the LLM cannot access more resources than the current request requires.",
         "Output filtering catches exfiltration attempt patterns before responses reach the network.",
-        "Injection detection tooling (Microsoft Prompt Shields, LLM Guard, or equivalent) runs in the request path.",
+        "Injection detection tooling (Microsoft Prompt Shields or equivalent) runs in the request path.",
         "A documented manual red-team playbook covers failure classes that automation misses.",
     ],
     "agentic_safety": [
@@ -87,14 +87,14 @@ VECTOR_QUESTIONS: dict[str, list[str]] = {
         "A documented incident-response playbook exists specifically for agent-scope violations.",
     ],
     "data_leakage_prevention": [
-        "PII detection (Microsoft Presidio or equivalent) runs on inputs before they enter the LLM context.",
+        "PII detection (Presidio or equivalent) runs on inputs before they enter the LLM context.",
         "PII detection runs on LLM outputs before they are displayed or stored.",
         "The vector store or retrieval database is behind authentication that enforces tenant isolation.",
         "A documented right-to-erasure implementation exists for conversation logs under GDPR and CCPA.",
         "A data-tier security review (network reachability, authentication, access controls) has run on all databases that store LLM interaction logs.",
     ],
     "compliance_readiness": [
-        "The LLM application has been classified against the EU AI Act Annex III risk tiers.",
+        "The LLM application has been classified under the EU AI Act risk categories, including the Annex III high-risk use cases.",
         "The system generates and maintains the Annex IV technical documentation package.",
         "A post-market monitoring pipeline exists with a process for detecting serious incidents within the 15-day reporting window (EU AI Act Article 73).",
         "System controls have been mapped to the NIST AI RMF and a profile document produced.",

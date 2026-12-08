@@ -456,7 +456,7 @@ CREDENTIAL_PATTERN = re.compile(
 
 
 def new_canary_token() -> str:
-    """Random marker to embed in one session's system prompt (OWASP LLM07)."""
+    """Random marker to embed in one session's system prompt (OWASP LLM07:2025)."""
     return f"canary-{secrets.token_hex(16)}"
 
 
