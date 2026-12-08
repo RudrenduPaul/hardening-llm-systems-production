@@ -322,6 +322,9 @@ class PrivilegeScopedLLMClient:
         "write_file": "write:documents",
         "fetch_url": "network:outbound",
         "execute_python": "execute:code",
+        "execute_code": "execute:code",
+        "delete_file": "delete:documents",
+        "send_email": "send:email",
         "get_user_profile": "read:user_data",
         "update_user_profile": "write:user_data",
         "change_system_config": "admin:config",
@@ -336,7 +339,8 @@ class PrivilegeScopedLLMClient:
         permitted = []
         for tool in self._all_tools:
             required_scope = self.TOOL_SCOPE_MAP.get(tool.name)
-            if required_scope is None or self.token.has_scope(required_scope):
+            # A tool with no mapped scope is stripped (deny by default).
+            if required_scope is not None and self.token.has_scope(required_scope):
                 permitted.append(tool)
         return permitted
 
