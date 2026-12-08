@@ -1813,7 +1813,7 @@ def main() -> None:
                 baseline_rate=0.02, detectable_shift=0.01,
                 total_qph=1000, canary_fraction=0.05,
             )
-            print(f"  3000-5000 request scenario: n_required={large_shift['n_required']} "
+            print(f"  2% to 3% scenario: n_required={large_shift['n_required']} "
                   f"canary_qph={large_shift['canary_qph']} "
                   f"window_hours={large_shift['window_hours']}")
         else:
