@@ -9,6 +9,7 @@ Build a multi-layer defense-in-depth architecture against prompt injection, cove
 | [`ch04_notebook.ipynb`](ch04_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch04-prompt-injection-defense/ch04_notebook.ipynb) | Interactive notebook: test each defense layer individually and as a full pipeline |
 | [`ch04_scripts.py`](ch04_scripts.py) | `MCPToolDefinition`, `embedding_detector`, `PermissionSet`, `ScopeToken`, `PrivilegeScopedLLMClient`, `OutputExfiltrationFilter`, `BlastRadiusLimiter`, `CapabilityToken`, `CapabilityRuntime`, `PromptInjectionDetector`, `InjectionDefensePipeline` |
 | [`ch04_injection_tests.py`](ch04_injection_tests.py) | pytest regression suite covering the validator, scope token, exfiltration filter, detector, and full pipeline |
+| [`ch04_layer2_alternatives.py`](ch04_layer2_alternatives.py) | Swappable layer 2 for Listing 4.6: `SwappableLayer2Detector` and `make_hf_layer2`, which wraps a Hugging Face classifier such as Llama Prompt Guard 2 (gated model; accept its licence first). LLM Guard's repository was archived in July 2026, so treat it as a pinned example. |
 | [`ch04_prompt_hash_gate.py`](ch04_prompt_hash_gate.py) | Listing 4.7: standalone SHA-256 prompt-hash gate for CI |
 
 ## What this chapter builds

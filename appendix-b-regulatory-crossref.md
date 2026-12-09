@@ -107,6 +107,8 @@ NIST AI 100-2 E2025 provides a taxonomy of adversarial attacks against AI/ML sys
 | Clean-label poisoning (GenAI-specific) | LLM04 Data and Model Poisoning | Ch 5, 6 |
 | RAG-specific attacks (GenAI-specific) | LLM08 Vector and Embedding Weaknesses | Ch 5 |
 
+The OWASP identifiers in this table are the 2025 edition. Section B.8 maps them to the 2026 edition.
+
 ---
 
 ## B.6 ISO/IEC 42001 controls to engineering artifact mapping
@@ -148,6 +150,27 @@ The following index maps each major engineering artifact in this book to the reg
 | Agent scope test results | Article 14, 15 | Human-AI Config, Value Chain | Evasion | 8.4 |
 | MCP tool allowlist | Article 15, 26 | Value Chain | Abuse | 6.1 |
 | Output provenance records | Article 13, 73 | Data Disclosure | -- | 7.5 |
+
+---
+
+## B.8 OWASP Top 10 for LLM Applications: 2025 to 2026 crosswalk
+
+OWASP now republishes its LLM Top 10 every year, so an identifier alone goes stale. This book names each risk first and writes the edition after the identifier (for example LLM05:2025). The table maps the 2025 identifiers used throughout the book to the 2026 edition ([OWASP Top 10 for LLM Applications 2026](https://genai.owasp.org/top-10-for-llm-applications-2026/)). The companion repository keeps this table current.
+
+| Risk name used in this book | 2025 identifier | 2026 identifier | Note |
+|---|---|---|---|
+| Prompt Injection | LLM01:2025 | LLM01:2026 | Same number |
+| Sensitive Information Disclosure | LLM02:2025 | LLM02:2026 | Same number |
+| Supply Chain | LLM03:2025 | LLM04:2026 | Renumbered |
+| Data and Model Poisoning | LLM04:2025 | LLM05:2026 | Renumbered |
+| Improper Output Handling | LLM05:2025 | LLM10:2026 | Renumbered |
+| Excessive Agency | LLM06:2025 | LLM03:2026 | Renumbered |
+| System Prompt Leakage | LLM07:2025 | LLM08:2026 Hidden Context Exposure | Renamed and broadened to cover inferring or reconstructing hidden context, not only the system prompt |
+| Vector and Embedding Weaknesses | LLM08:2025 | LLM09:2026 | Renumbered |
+| Misinformation | LLM09:2025 | LLM07:2026 | Renumbered |
+| Unbounded Consumption | LLM10:2025 | LLM06:2026 | Renumbered |
+
+The book's chapters cite the 2025 identifiers. When you read a 2026 report, look up the risk name here first and the number second.
 
 ---
 
