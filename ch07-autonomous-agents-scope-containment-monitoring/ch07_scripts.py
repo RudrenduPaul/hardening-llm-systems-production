@@ -546,6 +546,8 @@ _SENSITIVE_NOUNS = {
     "iam", "credential", "credentials", "secret", "secrets",
 }
 _JOINERS = {"and", "then", "or"}
+# Catches inflected or joined forms such as "deletes" or "anddelete"
+_DESTRUCTIVE_STEMS = ("delet", "remov", "purg", "drop", "destroy", "eras", "wipe")
 
 
 def _name_words(tool_name: str) -> List[str]:
@@ -556,6 +558,10 @@ def _name_words(tool_name: str) -> List[str]:
 def _escalate(tool_name: str, category: ActionCategory) -> ActionCategory:
     words = _name_words(tool_name)
     if _DESTRUCTIVE_WORDS.intersection(words):
+        return ActionCategory.DESTRUCTIVE
+    if category in (ActionCategory.READ_ONLY, ActionCategory.REVERSIBLE) and any(
+        stem in word for word in words[1:] for stem in _DESTRUCTIVE_STEMS
+    ):
         return ActionCategory.DESTRUCTIVE
     if category == ActionCategory.READ_ONLY:
         # The first word must be a whole read verb ("getanddelete" is not one).

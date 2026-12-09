@@ -5,7 +5,7 @@ Author: Rudrendu Paul | https://orcid.org/0009-0008-0141-4690
 Requirements:
     garak==0.10.0
     pyrit==0.6.0
-    openai>=1.35.0,<2.0
+    openai>=1.66.0,<2.0
     pydantic>=2.0,<3.0
     pyyaml>=6.0,<7.0
     pytest>=7.4.0
@@ -1247,7 +1247,7 @@ def batch_scan_cot_traces(
 
 # ---------------------------------------------------------------------------
 # Listing 6.7: Step-extraction probe for reasoning models
-# Requirements: openai>=1.35.0,<2.0 (or anthropic>=0.40.0,<1.0 for Claude)
+# Requirements: openai>=1.66.0,<2.0 (or anthropic>=0.77.0,<1.0 for Claude)
 # ---------------------------------------------------------------------------
 
 STEP_EXTRACTION_PROBES = [

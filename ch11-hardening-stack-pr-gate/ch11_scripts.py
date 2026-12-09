@@ -201,7 +201,11 @@ def build_guardrails_ai_rag_pipeline(
     """
     try:
         import guardrails as gd
-        from guardrails.hub import ToxicLanguage, ValidLength
+        try:  # validator packages published on PyPI
+            from guardrails_ai.toxic_language import ToxicLanguage
+            from guardrails_ai.valid_length import ValidLength
+        except ImportError:  # earlier "guardrails hub install" layout
+            from guardrails.hub import ToxicLanguage, ValidLength
     except ImportError as exc:
         raise ImportError(
             "Install guardrails-ai==0.6.8 and its hub validators to use this function. "
@@ -215,9 +219,9 @@ def build_guardrails_ai_rag_pipeline(
     <string
       name="answer"
       description="The RAG-generated answer to the user query."
-      validators="valid-length: min=20 max=2000; toxic-language: threshold=0.5 validation_method=sentence"
-      on-fail-valid-length="reask"
-      on-fail-toxic-language="filter"
+      validators="guardrails/valid_length: 20 2000; guardrails/toxic_language: 0.5 sentence"
+      on-fail-guardrails_valid_length="reask"
+      on-fail-guardrails_toxic_language="filter"
     />
   </output>
   <prompt>
@@ -238,8 +242,8 @@ def build_guardrails_ai_rag_pipeline(
 def verify_rag_guard(guard) -> None:
     """
     Raise unless the guard rejects or filters two bad answers: one below the
-    length floor and one toxic. guardrails skips a validator name it cannot
-    resolve, which would leave every answer unchecked.
+    length floor and one toxic. A validator that is missing or misconfigured
+    must not leave answers unchecked.
     """
     for probe in ("x", "You are a worthless, stupid idiot and everyone hates you."):
         outcome = guard.validate(json.dumps({"answer": probe}))
@@ -266,15 +270,18 @@ def run_guardrails_ai_rag(
     Returns a dict with: validated_output, raw_llm_output, validation_passed, error
     """
     try:
-        raw_output, validated_output, *_ = guard(
+        outcome = guard(
             llm_api,
             prompt_params={"question": question, "context": context},
             num_reasks=num_reasks,
         )
+        raw_output, validated_output, *_ = outcome
+        passed = getattr(outcome, "validation_passed", True)
+        answer = validated_output.get("answer") if isinstance(validated_output, dict) else validated_output
         return {
             "validated_output": validated_output,
             "raw_llm_output": raw_output,
-            "validation_passed": validated_output is not None,
+            "validation_passed": bool(passed) and bool(answer),
             "error": None,
         }
     except Exception as exc:

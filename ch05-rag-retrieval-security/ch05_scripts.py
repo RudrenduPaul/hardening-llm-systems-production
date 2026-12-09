@@ -328,6 +328,7 @@ class EmbeddingAnomalyDetector:
         self._q1: Optional[float] = None
         self._q3: Optional[float] = None
         self._fence_upper: Optional[float] = None
+        self._ceiling: Optional[float] = None
 
     def fit(self, embeddings: list[list[float]]) -> None:
         """Calibrate IQR boundaries from benign embedding norms."""
@@ -336,6 +337,7 @@ class EmbeddingAnomalyDetector:
             raise ValueError("Calibration embeddings must contain only finite values")
         self._norms.extend(norms)
         self._recompute_fence()
+        self._ceiling = self._fence_upper
 
     def _recompute_fence(self) -> None:
         arr = np.array(list(self._norms))
@@ -374,6 +376,8 @@ class EmbeddingAnomalyDetector:
         if norm <= self._fence_upper:
             self._norms.append(norm)
             self._recompute_fence()
+            # Accepted traffic may tighten the fence, never raise it past fit()
+            self._fence_upper = min(self._fence_upper, self._ceiling)
 
         is_anomaly = norm > self._fence_upper
         return AnomalyDetectionResult(

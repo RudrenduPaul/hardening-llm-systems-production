@@ -58,3 +58,7 @@ The repository-wide `requirements.txt` installs OpenTelemetry 1.24.0 instead of 
 cd ch07-autonomous-agents-scope-containment-monitoring
 jupyter notebook ch07_notebook.ipynb
 ```
+
+## What the tripwire check covers
+
+`AgentTripwireDetector.armed_rules()` fires canary actions at a fresh detector. It catches a rule removed from the code. It does not catch an allowlist widened or a read limit raised in your own configuration, so review those separately.

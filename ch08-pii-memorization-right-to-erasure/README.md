@@ -28,7 +28,7 @@ Build a PII-guarded LLM pipeline using Presidio (originally from Microsoft), a m
 
 ```bash
 pip install presidio-analyzer==2.2.354 presidio-anonymizer==2.2.354 \
-            "openai>=1.30.0,<2.0" "anthropic>=0.25.0,<1.0" pinecone-client==4.1.0 \
+            "openai>=1.66.0,<2.0" "anthropic>=0.77.0,<1.0" pinecone-client==4.1.0 \
             psycopg2-binary==2.9.9 weaviate-client==4.5.4
 python -m spacy download en_core_web_lg    # required for Presidio NER
 ```

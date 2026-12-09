@@ -135,3 +135,6 @@ pytest-asyncio==0.23.6
 # Upgrade after re-verifying the listings against newer APIs.
 # deepeval and litellm were not auditable by pip-audit; check their advisories manually.
 # ============================================================
+
+# Optional, chapter 9 listing 9.6 and the chapter 11 RAG guard (these pull torch and download models):
+#   pip install guardrails-ai-toxic-language==0.0.2 guardrails-ai-detect-pii==0.0.6

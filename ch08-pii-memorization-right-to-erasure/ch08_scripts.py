@@ -32,15 +32,15 @@ ch09-bias-harmful-output-content-safety/.
 Pinned dependencies:
   presidio-analyzer==2.2.354
   presidio-anonymizer==2.2.354
-  openai>=1.30.0,<2.0
-  anthropic>=0.25.0,<1.0
+  openai>=1.66.0,<2.0
+  anthropic>=0.77.0,<1.0
   pinecone-client==4.1.0
   psycopg2-binary==2.9.9
   weaviate-client==4.5.4
 
 Install:
   pip install presidio-analyzer==2.2.354 presidio-anonymizer==2.2.354 \
-              "openai>=1.30.0,<2.0" "anthropic>=0.25.0,<1.0" pinecone-client==4.1.0 \
+              "openai>=1.66.0,<2.0" "anthropic>=0.77.0,<1.0" pinecone-client==4.1.0 \
               psycopg2-binary==2.9.9 weaviate-client==4.5.4
   python -m spacy download en_core_web_lg
 
@@ -593,7 +593,7 @@ class O3ScanResult:
 def scan_o3_response(
     prompt: str,
     analyzer: AnalyzerEngine,
-    model: str = "o3",          # openai>=1.30.0
+    model: str = "o3",          # openai>=1.66.0
     reasoning_effort: str = "medium",
 ) -> O3ScanResult:
     """
