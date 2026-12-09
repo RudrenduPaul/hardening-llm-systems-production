@@ -33,7 +33,7 @@ pip install "pydantic>=2.7.0,<3.0" "pytest>=8.2.0,<9.0"
 Optional, for the two components that degrade gracefully without them:
 
 ```bash
-pip install "llm-guard>=0.3.15,<0.4"   # PromptInjectionDetector layer 2 (Python 3.12 or lower)
+pip install "llm-guard>=0.3.15,<0.4"   # PromptInjectionDetector layer 2 (Python 3.12 or lower; repository archived July 2026)
 pip install "sentence-transformers>=2.6.0,<6.0" "scikit-learn>=1.5.0,<2.0"   # embedding_detector (section 4.5.2)
 ```
 

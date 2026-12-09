@@ -3,7 +3,8 @@ Chapter 4: Prompt Injection: Defense-in-Depth When the Model Cannot Refuse
 Hardening LLM Systems in Production — Companion Code
 Author: Rudrendu Paul | https://orcid.org/0009-0008-0141-4690
 Requirements:
-    llm-guard>=0.3.15,<0.4      (optional; detector layer 2, section 4.8.2)
+    llm-guard>=0.3.15,<0.4      (optional; detector layer 2, section 4.8.2; repository archived
+                                 July 2026, needs Python below 3.13)
     pydantic>=2.7.0,<3.0
     pytest>=8.2.0,<9.0
     sentence-transformers>=2.6.0,<6.0  (optional; embedding_detector degrades
