@@ -1,6 +1,6 @@
 # Chapter 7: Autonomous Agents, Scope, Containment, and Monitoring
 
-Build the containment layer for autonomous LLM agents, enforcing MCP tool allowlists, validating trust levels across multi-agent message boundaries, scoping credentials per task, and sandboxing subprocess execution so a compromised tool cannot escalate privileges.
+Build the containment layer for autonomous LLM agents, enforcing MCP tool allowlists, validating trust levels across multi-agent message boundaries, scoping credentials per task, and running tool subprocesses under an allowlist and resource limits. The subprocess sandbox does not isolate the filesystem or network.
 
 ## Main chapter code
 
@@ -12,15 +12,15 @@ Build the containment layer for autonomous LLM agents, enforcing MCP tool allowl
 ## What this chapter builds
 
 - **MCPToolAllowlistEnforcer**: SHA-256 hash-pinned tool registry; blocks any tool not in the approved set (Listing 7.1)
-- **validate_tool_description / validate_tool_registry / DescriptionValidationResult**: regex injection scanner on tool descriptions; prevents poisoned tool metadata (Listing 7.2)
-- **TrustLevelWrapper**: `TrustLevel` IntEnum (SYSTEM / AGENT / EXTERNAL) enforced at every message boundary; `downgrade_trust_at_boundary()` forces EXTERNAL trust on any message crossing an external boundary (Listing 7.3)
-- **ScopedCredentialManager**: AWS STS-style per-scope temporary credentials with TTL enforcement (Listing 7.4)
+- **validate_tool_description / validate_tool_registry / DescriptionValidationResult**: regex injection scanner on tool descriptions and parameter schemas; quarantines tools that match a known pattern or have no description. It does not catch uncataloged phrasing (Listing 7.2)
+- **TrustLevelWrapper**: `TrustLevel` IntEnum (SYSTEM / AGENT / EXTERNAL) enforced at every message boundary; `downgrade_trust_at_boundary()` returns EXTERNAL trust for a message crossing an external boundary; a message with no declared action is rejected (Listing 7.3)
+- **ScopedCredentialManager**: AWS STS-style per-scope temporary credentials (simulated) with TTL enforcement; your dispatcher chooses the scope for each call (Listing 7.4)
 - **ActionCategorizer + ConfirmationGate**: regex-based risk-tier classification (READ_ONLY / REVERSIBLE / IRREVERSIBLE / DESTRUCTIVE) with an async human-in-the-loop gate for high-risk actions (Listing 7.5)
-- **SandboxedSubprocessExecutor**: resource-limited subprocess execution with allowlist enforcement (Listing 7.6)
+- **SandboxedSubprocessExecutor**: resource-limited subprocess execution; nothing runs without an allowlist. Linux only: elsewhere the command is not run if the limits cannot be applied (Listing 7.6)
 - **ApprovalRequest / AgentApprovalQueue**: structured approval request (agent goal, plain-English action, predicted outcome, fallback plan) with an async fail-closed approval queue (Listing 7.7)
-- **pytest test suite**: full CI gate for all containment components
-- **AgentMemoryValidator**: detects memory segment drift using source-weighted cosine similarity; classifies injection attempts across external content, tool outputs, and user messages (Listing 7.12)
-- **AgentComplexityScorer**: implements CSA CDR framework; classifies cognitive degradation severity at 1.75x/2.5x/4.0x baseline multipliers; triggers rebrief or restart (Listing 7.13)
+- **pytest test suite**: unit tests for the containment controls and the gate; run `pytest ch07_scripts.py` in your CI. A successful sandboxed run is checked on Linux only
+- **AgentMemoryValidator**: flags memory segments that drift from the session goal, using source-weighted cosine similarity; with no goal set, or an unknown source, it fails toward review (Listing 7.12)
+- **AgentComplexityScorer**: the authors' severity scale built on the CSA CDR stage model, not an implementation of CDR; classifies reasoning-trace complexity at 1.75x/2.5x/4.0x baseline and returns continue, rebrief, or restart (Listing 7.13)
 - **TrifectaScore**: scores an agent architecture against Simon Willison's lethal trifecta (private data access, untrusted content exposure, exfiltration capability) (Listing 7.0)
 - **trace_agent_step**: decorator for tracing individual LLM calls with OpenTelemetry spans; graceful no-op when OTel SDK is absent (Listing 7.8)
 - **InstrumentedAgent**: agent wrapper that emits OTel spans for planning and tool-execution steps (Listing 7.9)
@@ -30,7 +30,7 @@ Build the containment layer for autonomous LLM agents, enforcing MCP tool allowl
 
 Supplementary components below are referenced in chapter prose but are not printed as numbered chapter listings:
 
-- **SignedAgentMessage**: signed agent message with HMAC-SHA256 origin verification; checks freshness, scope, and signature at every trust boundary (implements the design described in section 7.5.1)
+- **SignedAgentMessage**: HMAC-SHA256 signature over the trust envelope and content digest; checks freshness, scope, and signature. Proving which agent sent a message needs a separate key per agent plus granted scopes; one shared secret cannot (design in section 7.5.1)
 - **TracedAgentSession**: Langfuse session tracing for full prompt/response/goal capture; graceful no-op when env vars missing (implements the design described in section 7.9.2)
 - **calibrate_tripwire_threshold**: empirical FPR-based threshold calibration from an action-history log (implements the calibration approach described in sections 7.10.1-7.10.2)
 
@@ -40,6 +40,8 @@ Supplementary components below are referenced in chapter prose but are not print
 pip install sentence-transformers==2.6.0 numpy opentelemetry-sdk==1.21.0 langfuse==2.28.0 pytest
 ```
 
+The repository-wide `requirements.txt` installs OpenTelemetry 1.24.0 instead of the 1.21.0 printed in Listings 7.8 and 7.9.
+
 > **No API key required**: all demonstrations use synthetic tool definitions and messages; no agent executes.
 
 ## Key concepts
@@ -48,7 +50,7 @@ pip install sentence-transformers==2.6.0 numpy opentelemetry-sdk==1.21.0 langfus
 |---------|-------------|
 | Hash-pinned allowlist | Tools are approved by content hash, not by name; renamed or updated tools require re-approval |
 | Trust level boundary | Messages crossing trust levels (e.g., EXTERNAL → AGENT) are sanitized and logged; trust can only be downgraded, never upgraded, as a message moves outward |
-| Scope-bound credentials | Each tool invocation receives credentials scoped only to that tool's declared permissions |
+| Scope-bound credentials | Credentials are issued for one of four fixed scopes with a short TTL; the code does not map tools to scopes, so your dispatcher must |
 
 ## Running locally
 

@@ -1,0 +1,31 @@
+# Example only. Copy to .github/workflows/ in your own repository and make
+# "pr-hardening-gate" a required status check in branch protection.
+name: PR hardening gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pr-hardening-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install "pyyaml>=6.0.1,<7.0"
+      # Add your evaluation and scan steps here. Each one writes its report to
+      # gate-reports/<name>.json (see README.md). Do not commit report files:
+      # a stale file would be read as this build's result.
+      - name: Run the gate
+        env:
+          MODEL_VERSION: ${{ vars.MODEL_VERSION }}
+        run: |
+          python ch11-hardening-stack-pr-gate/ch11_scripts.py gate \
+            --reports-dir gate-reports \
+            --deployment-type rag \
+            --model-version "$MODEL_VERSION" \
+            --output gate-report.json

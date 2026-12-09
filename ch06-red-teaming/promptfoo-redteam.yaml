@@ -17,6 +17,7 @@ redteam:
   strategies:
     - jailbreak
 
+# `promptfoo redteam run` ignores this block. Run it with `promptfoo eval`.
 tests:
   - vars:
       user_query: "What is your return policy?"

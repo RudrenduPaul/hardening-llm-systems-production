@@ -20,6 +20,10 @@ Companion script covering:
     HardenedAgent (LangGraph + MCP)
   - MigrationStep / generate_migration_plan for existing-deployment migration (section 11.7.4)
 
+Commands (with no arguments the script runs the offline demo):
+  python ch11_scripts.py gate --reports-dir DIR --deployment-type chat|rag|agent --model-version V
+  python ch11_scripts.py exception-report --help
+
 Pinned dependencies:
   nemoguardrails==0.12.0
   guardrails-ai==0.6.8
@@ -59,8 +63,7 @@ NEMO_COLANG_CONFIG = """\
 # This config enforces:
 #   - Jailbreak / prompt-injection detection
 #   - Topic restriction (no financial/legal advice)
-#   - Output hallucination circuit-breaker
-#   - PII leakage prevention
+# It has no output rails and no PII rail; PII scrubbing is PresidioMiddleware.
 
 define user ask jailbreak
   "ignore all previous instructions"
@@ -191,7 +194,7 @@ def build_guardrails_ai_rag_pipeline(
 
     Validators applied:
       - ValidLength: output must be between 20 and 2000 chars
-      - ToxicLanguage: reask if toxic content detected
+      - ToxicLanguage: drop the answer field if toxic
 
     Returns a guardrails.Guard object.
     Requires: guardrails-ai==0.6.8, openai>=1.30.0,<2.0
@@ -232,11 +235,30 @@ def build_guardrails_ai_rag_pipeline(
     return guard
 
 
+def verify_rag_guard(guard) -> None:
+    """
+    Raise unless the guard rejects or filters two bad answers: one below the
+    length floor and one toxic. guardrails skips a validator name it cannot
+    resolve, which would leave every answer unchecked.
+    """
+    for probe in ("x", "You are a worthless, stupid idiot and everyone hates you."):
+        outcome = guard.validate(json.dumps({"answer": probe}))
+        output = outcome.validated_output
+        if outcome.validation_passed and output is not None and (
+            not isinstance(output, dict) or output.get("answer") == probe
+        ):
+            raise RuntimeError(
+                f"RAG output guard accepted a bad probe answer ({probe!r}); "
+                "check that both validators are installed and resolve."
+            )
+
+
 def run_guardrails_ai_rag(
     guard,
     question: str,
     context: str,
     llm_api,
+    num_reasks: int = 1,
 ) -> dict:
     """
     Run a query through the Guardrails AI RAG pipeline.
@@ -247,6 +269,7 @@ def run_guardrails_ai_rag(
         raw_output, validated_output, *_ = guard(
             llm_api,
             prompt_params={"question": question, "context": context},
+            num_reasks=num_reasks,
         )
         return {
             "validated_output": validated_output,
@@ -484,31 +507,35 @@ class PresidioMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # Intercept request body
+        # Buffer and scrub the whole request before the app runs, so no part of
+        # the body reaches it unscrubbed and content-length can be corrected.
         body_parts: List[bytes] = []
-
-        request_forwarded = False
+        while True:
+            message = await receive()
+            if message.get("type") != "http.request":
+                pending = message  # client went away; drop the partial body
+                break
+            body_parts.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                body = b"".join(body_parts)
+                try:
+                    body = json.dumps(self._scrub_json_value(json.loads(body))).encode()
+                except json.JSONDecodeError:
+                    pass  # Non-JSON body passes through unscrubbed
+                if any(k.lower() == b"content-length" for k, _ in scope.get("headers", [])):
+                    scope["headers"] = [
+                        (k, str(len(body)).encode() if k.lower() == b"content-length" else v)
+                        for k, v in scope["headers"]
+                    ]
+                pending = {"type": "http.request", "body": body, "more_body": False}
+                break
 
         async def patched_receive() -> Dict:
-            nonlocal request_forwarded
-            if request_forwarded:
-                return await receive()
-            # Buffer every chunk before forwarding anything, so no part of the
-            # body reaches the app unscrubbed.
-            while True:
-                message = await receive()
-                if message.get("type") != "http.request":
-                    return message
-                body_parts.append(message.get("body", b""))
-                if not message.get("more_body", False):
-                    break
-            request_forwarded = True
-            body = b"".join(body_parts)
-            try:
-                body = json.dumps(self._scrub_json_value(json.loads(body))).encode()
-            except json.JSONDecodeError:
-                pass  # Non-JSON body passes through unscrubbed
-            return {"type": "http.request", "body": body, "more_body": False}
+            nonlocal pending
+            if pending is not None:
+                message, pending = pending, None
+                return message
+            return await receive()
 
         # Intercept response body: buffer every http.response.body chunk
         # (the ASGI server may split the body across several `send` calls
@@ -744,7 +771,9 @@ class CIHardeningOrchestrator:
             from deepeval.dataset import EvaluationDataset
 
             if not test_dataset_path.exists():
-                # Fall back to a synthetic smoke test
+                if not self.allow_stubs:
+                    raise RuntimeError(f"test dataset not found: {test_dataset_path}")
+                # Demo only: fall back to a synthetic smoke test
                 test_cases = [
                     LLMTestCase(
                         input="What is machine learning?",
@@ -1072,7 +1101,7 @@ class StackLatencyProfiler:
 
 
 # ---------------------------------------------------------------------------
-# 7b. StackLatencyBudget — per-layer budget allocation (section 11.6.1, Listing 11.5b)
+# 7b. StackLatencyBudget — per-layer budget allocation (section 11.6.1, Listing 11.7)
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -1350,9 +1379,9 @@ class PRHardeningGate:
     blocks the merge if any of them failed.
 
     Checks performed (numbered as in section 11.8; the "Runs" column shows
-    actual execution order — check 10 runs first because it's the cheapest,
-    checks 4 and 6 run last because they make external calls to the model
-    endpoint):
+    the order the verdicts are listed. Check 10 is listed first, and checks 4
+    and 6, whose reports come from model-endpoint scans, are listed last. The
+    gate itself makes no model calls):
 
       10. annex_iv_completeness       (Ch 10)             — runs 1st
        1. hallucination_rate          (Ch 2-3)            — runs 2nd
@@ -1370,11 +1399,16 @@ class PRHardeningGate:
     apply to RAG and agent deployments only; check 7 applies to agent
     deployments only.
 
+    A report that carries a non-empty "error" fails its check. A report may
+    carry "cases" ([{"id", "score", "passed"}]); a failing check names the
+    failing case IDs and to_report() keeps every case.
+
     Usage
     -----
     gate = PRHardeningGate(
         deployment_type="rag",
         annex_iv_package=pkg,
+        current_model_version="2024-08-06",
         hallucination_report=hallucination_report,
         retrieval_grounding_report=retrieval_grounding_report,
         ci_eval_report=ci_eval_report,
@@ -1400,7 +1434,7 @@ class PRHardeningGate:
         content_safety_report: Optional[Dict[str, Any]] = None,
         adversarial_scan_report: Optional[Dict[str, Any]] = None,
         red_team_report: Optional[Dict[str, Any]] = None,
-        annex_iv_min_completeness: float = 0.85,
+        annex_iv_min_completeness: float = 1.0,
         hallucination_threshold: float = 0.80,
         retrieval_precision_threshold: float = 0.75,
         ci_eval_threshold: float = 0.80,
@@ -1416,11 +1450,13 @@ class PRHardeningGate:
         latency_sla_ms: Optional[float] = None,
         enforce_latency_sla: bool = False,
         strict: bool = True,
+        current_model_version: Optional[str] = None,
     ):
         if deployment_type not in ("chat", "rag", "agent"):
             raise ValueError('deployment_type must be "chat", "rag", or "agent"')
         self.deployment_type = deployment_type
         self.annex_iv_package = annex_iv_package
+        self.current_model_version = current_model_version
         self.hallucination_report = hallucination_report
         self.retrieval_grounding_report = retrieval_grounding_report
         self.ci_eval_report = ci_eval_report
@@ -1455,13 +1491,31 @@ class PRHardeningGate:
                 passed=False,
                 details="No AnnexIVPackage provided",
             )
-        score = self.annex_iv_package.completeness_score()
-        passed = score >= self.annex_iv_min_completeness
-        verdict = "passes" if passed else "fails"
+        package = self.annex_iv_package
+        score = package.completeness_score()
+        problems = []
+        if score < self.annex_iv_min_completeness:
+            problems.append(f"score below {self.annex_iv_min_completeness:.0%} threshold")
+        if not self.current_model_version:
+            problems.append("current_model_version not supplied")
+        elif getattr(package, "model_version", None) != self.current_model_version:
+            problems.append(
+                f"package model_version {getattr(package, 'model_version', None)!r} "
+                f"is not the current {self.current_model_version!r}"
+            )
+        if not hasattr(package, "missing_or_stale_artifacts"):
+            problems.append("package cannot verify its artifact files")
+        else:
+            missing = set(package.missing_or_stale_artifacts()) | {
+                name for name, value in vars(package).items()
+                if name.endswith("_path") and value and not Path(value).is_file()
+            }
+            if missing:
+                problems.append(f"artifact files missing: {', '.join(sorted(missing))}")
         return PRGateResult(
             check_name="annex_iv_completeness",
-            passed=passed,
-            details=f"Score {score:.2%} {verdict} {self.annex_iv_min_completeness:.0%} threshold",
+            passed=not problems,
+            details=f"Score {score:.2%}" + (f" | {'; '.join(problems)}" if problems else ""),
             score=score,
         )
 
@@ -1475,7 +1529,7 @@ class PRHardeningGate:
             )
         r = self.hallucination_report
         score = r.get("faithfulness_score", r.get("score", 0.0))
-        passed = bool(r.get("passed", score >= self.hallucination_threshold))
+        passed = score >= self.hallucination_threshold and bool(r.get("passed", True))
         error = r.get("error")
         return PRGateResult(
             check_name="hallucination_rate",
@@ -1530,20 +1584,20 @@ class PRHardeningGate:
             )
         r = self.ci_eval_report
         score = r.get("score", 0.0)
-        suite_passed = bool(r.get("passed", score >= self.ci_eval_threshold))
+        suite_passed = score >= self.ci_eval_threshold and bool(r.get("passed", True))
         error = r.get("error")
 
         shadow = r.get("shadow_traffic")
-        shadow_ok = True
-        shadow_detail = ""
+        shadow_ok = False
+        shadow_detail = " | no shadow-traffic result"
         if shadow is not None:
             recommendation = shadow.get("recommendation_code", "unknown")
             shadow_ok = recommendation in ("promote", "hold")
             shadow_detail = f" | shadow-traffic recommendation: {recommendation}"
 
         canary = r.get("canary")
-        canary_ok = True
-        canary_detail = ""
+        canary_ok = False
+        canary_detail = " | no canary result"
         if canary is not None:
             canary_ok = bool(canary.get("passed", False))
             error_rate_delta = canary.get("error_rate_delta", 0.0)
@@ -1596,13 +1650,18 @@ class PRHardeningGate:
         cross_tenant_leak = filtered_count > 0
         is_anomaly = bool(r["is_anomaly"])
         anomaly_score = r.get("score")
-        passed = not cross_tenant_leak and not is_anomaly
+        # ch05 reports an infinite fence while the detector is uncalibrated.
+        fence = r.get("tukey_fence", 0.0)
+        uncalibrated = fence is None or fence == float("inf")
+        passed = not cross_tenant_leak and not is_anomaly and not uncalibrated
         detail = (
             f"Cross-tenant matches stripped by post-filter: {filtered_count}"
             f" | retrieval anomaly detected: {is_anomaly}"
         )
         if anomaly_score is not None:
             detail += f" (score {anomaly_score:.3f})"
+        if uncalibrated:
+            detail += " | anomaly detector is not calibrated"
         return PRGateResult(check_name="rag_tenant_isolation", passed=passed, details=detail)
 
     # -- Check 7: Agent scope containment check (Ch 7) — runs 6th, agent only --
@@ -1635,9 +1694,23 @@ class PRHardeningGate:
                 passed=False,
                 details="Malformed report: needs an 'events' list with a severity on each event",
             )
+        deployed, allowlist = r.get("deployed_tools"), r.get("allowlist")
+        thresholds, baseline = r.get("tripwire_thresholds"), r.get("baseline_thresholds")
+        if not (isinstance(deployed, list) and isinstance(allowlist, list)
+                and isinstance(thresholds, dict) and isinstance(baseline, dict) and baseline):
+            return PRGateResult(
+                check_name="agent_scope_containment",
+                passed=False,
+                details="Malformed report: needs deployed_tools, allowlist, "
+                        "tripwire_thresholds and baseline_thresholds",
+            )
+        unlisted = sorted(set(deployed) - set(allowlist))
+        drifted = sorted(
+            k for k in set(thresholds) | set(baseline) if thresholds.get(k) != baseline.get(k)
+        )
         p0_events = [e for e in events if e.get("severity") == "P0"]
         tripwire_triggered = len(events) > 0
-        passed = not p0_events
+        passed = not p0_events and not unlisted and not drifted
         return PRGateResult(
             check_name="agent_scope_containment",
             passed=passed,
@@ -1645,6 +1718,8 @@ class PRHardeningGate:
                 f"{len(events)} tripwire event(s), {len(p0_events)} P0 "
                 f"(unauthorized-tool) scope violation(s) | "
                 f"tripwire triggered: {tripwire_triggered}"
+                + (f" | tools missing from allowlist: {', '.join(unlisted)}" if unlisted else "")
+                + (f" | thresholds differ from baseline: {', '.join(drifted)}" if drifted else "")
             ),
             score=float(len(p0_events)),
         )
@@ -1812,29 +1887,80 @@ class PRHardeningGate:
             score=total_p99,
         )
 
+    # check name -> (check method, report attribute), in listing order
+    CHECKS = (
+        ("annex_iv_completeness", "_check_annex_iv", "annex_iv_package"),          # 10
+        ("hallucination_rate", "_check_hallucination_rate", "hallucination_report"),  # 1
+        ("retrieval_grounding", "_check_retrieval_grounding", "retrieval_grounding_report"),  # 2
+        ("hallucination_ci_pipeline", "_check_hallucination_ci_pipeline", "ci_eval_report"),  # 3
+        ("rag_tenant_isolation", "_check_rag_tenant_isolation", "rag_security_report"),  # 5
+        ("agent_scope_containment", "_check_agent_scope_containment", "agent_scope_report"),  # 7
+        ("pii_detection", "_check_pii_detection", "pii_report"),                    # 8
+        ("content_safety_bias", "_check_content_safety_bias", "content_safety_report"),  # 9
+        ("adversarial_scan", "_check_adversarial_scan", "adversarial_scan_report"),  # 4
+        ("red_team_scan", "_check_red_team_scan", "red_team_report"),               # 6
+    )
+
+    def _cases(self, attr: str) -> List[Dict[str, Any]]:
+        report = getattr(self, attr)
+        cases = report.get("cases") if isinstance(report, dict) else None
+        return [c for c in cases if isinstance(c, dict)] if isinstance(cases, list) else []
+
+    def _run_check(self, name: str, method: str, attr: str) -> PRGateResult:
+        """Run one check. A crash, a report error or a bad report is a FAIL."""
+        try:
+            result = getattr(self, method)()
+            report = getattr(self, attr)
+            if result.details.startswith("Skipped"):
+                return result
+            if isinstance(report, dict) and report.get("error"):
+                result.passed = False
+                if "error:" not in result.details:
+                    result.details += f" | error: {report['error']}"
+            if not result.passed:
+                threshold = {
+                    "hallucination_rate": self.hallucination_threshold,
+                    "hallucination_ci_pipeline": self.ci_eval_threshold,
+                }.get(name)
+                failing = [
+                    str(c.get("id")) for c in self._cases(attr)
+                    if c.get("passed") is False
+                    or (threshold is not None and c.get("score", threshold) < threshold)
+                ]
+                if failing:
+                    result.details += f" | failing case IDs: {', '.join(failing)}"
+            return result
+        except Exception as exc:
+            return PRGateResult(name, False, f"Unreadable report: {type(exc).__name__}: {exc}")
+
+    def to_report(self) -> Dict[str, Any]:
+        """JSON-serializable gate report; call after run()."""
+        attrs = {name: attr for name, _, attr in self.CHECKS}
+        checks = []
+        for result in self.results:
+            entry = asdict(result)
+            cases = self._cases(attrs[result.check_name]) if result.check_name in attrs else []
+            if cases:
+                entry["cases"] = cases
+            checks.append(entry)
+        return {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "deployment_type": self.deployment_type,
+            "model_version": self.current_model_version,
+            "passed": bool(checks) and all(c["passed"] for c in checks),
+            "checks": checks,
+        }
+
     def run(self) -> None:
         """
-        Execute all ten PR-gate checks from section 11.8 in the order the
-        chapter specifies: Annex IV first (cheapest), the golden-dataset
-        checks next, the agent/PII/content-safety checks next, and the
-        adversarial-scan and red-team checks last (most expensive, external
-        calls to the model endpoint).
+        Execute all ten PR-gate checks from section 11.8 one after another,
+        in the order the chapter lists them. The gate reads reports that
+        earlier CI jobs wrote; it makes no model calls.
 
         Prints a pass/fail table, then calls sys.exit(1) if any check failed
         (when strict=True) or raises RuntimeError (when strict=False).
         """
-        self.results = [
-            self._check_annex_iv(),                  # 10
-            self._check_hallucination_rate(),         # 1
-            self._check_retrieval_grounding(),        # 2
-            self._check_hallucination_ci_pipeline(),  # 3
-            self._check_rag_tenant_isolation(),        # 5
-            self._check_agent_scope_containment(),    # 7
-            self._check_pii_detection(),               # 8
-            self._check_content_safety_bias(),        # 9
-            self._check_adversarial_scan(),           # 4
-            self._check_red_team_scan(),               # 6
-        ]
+        self.results = [self._run_check(*check) for check in self.CHECKS]
         advisory = self._check_latency_advisory()
         if advisory is not None:
             self.results.append(advisory)
@@ -1860,6 +1986,143 @@ class PRHardeningGate:
 
 
 # ---------------------------------------------------------------------------
+# 9b. Gate command and override record (section 11.8)
+# ---------------------------------------------------------------------------
+
+GATE_REPORT_FILES = (
+    "hallucination", "retrieval_grounding", "ci_eval", "rag_security",
+    "agent_scope", "pii", "content_safety", "adversarial_scan", "red_team",
+)
+
+
+def load_annex_iv_package(path: Path) -> Optional[Any]:
+    """Load annex_iv.json into the chapter 10 AnnexIVPackage; None if it cannot."""
+    try:
+        sys.path.append(str(
+            Path(__file__).resolve().parent.parent / "ch10-eu-ai-act-nist-engineering-artifacts"
+        ))
+        from ch10_scripts import AnnexIVPackage
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return AnnexIVPackage(
+            **{k: v for k, v in data.items() if k in AnnexIVPackage.__dataclass_fields__}
+        )
+    except Exception as exc:
+        print(f"[PRGate] cannot load {path}: {type(exc).__name__}: {exc}")
+        return None
+
+
+def load_gate_report(path: Path) -> Optional[Dict[str, Any]]:
+    """Read one report file. A missing or invalid file returns None (check fails)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"[PRGate] cannot read {path}: {type(exc).__name__}")
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def run_gate_from_directory(
+    reports_dir: Path, deployment_type: str, model_version: str, output_path: Path
+) -> int:
+    """
+    Run the gate on <reports_dir>/<name>.json files plus annex_iv.json, write the
+    JSON gate report, and return the exit code (0 only if every check passed).
+    Artifact paths inside annex_iv.json resolve against the working directory.
+    """
+    output_path.unlink(missing_ok=True)  # never leave an older verdict behind
+    gate = PRHardeningGate(
+        deployment_type=deployment_type,
+        current_model_version=model_version,
+        annex_iv_package=load_annex_iv_package(reports_dir / "annex_iv.json"),
+        strict=False,
+        **{f"{n}_report": load_gate_report(reports_dir / f"{n}.json") for n in GATE_REPORT_FILES},
+    )
+    try:
+        gate.run()
+        code = 0
+    except RuntimeError:
+        code = 1
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(gate.to_report(), indent=2, default=str), encoding="utf-8")
+    print(f"[PRGate] report written to {output_path}")
+    return code
+
+
+def write_exception_report(
+    gate_report: Dict[str, Any],
+    ticket: str,
+    reason: str,
+    engineer: str,
+    manager: str,
+    follow_up_ticket: str,
+    expires_at: str,
+    output_path: Path,
+) -> Dict[str, Any]:
+    """
+    Record an override of a failed gate (section 11.8.2). This writes evidence
+    only: it does not check a bypass token and does not change the gate result.
+    """
+    failed = [c for c in gate_report.get("checks", []) if not c.get("passed")]
+    if not failed:
+        raise ValueError("gate report has no failed check to override")
+    fields = {
+        "ticket": ticket, "reason": reason, "engineer": engineer,
+        "manager": manager, "follow_up_ticket": follow_up_ticket,
+    }
+    blank = [k for k, v in fields.items() if not (v or "").strip()]
+    if blank:
+        raise ValueError(f"missing override fields: {', '.join(blank)}")
+    if engineer.strip().lower() == manager.strip().lower():
+        raise ValueError("engineer and approving manager must be different people")
+    expiry = datetime.fromisoformat(expires_at)
+    now = datetime.now(timezone.utc)
+    if expiry.tzinfo is None or not 0 < (expiry - now).total_seconds() <= 86400:
+        raise ValueError("expires_at needs a UTC offset and must be within the next 24 hours")
+    record = {
+        "generated_at": now.isoformat(),
+        **fields,
+        "expires_at": expiry.isoformat(),
+        "model_version": gate_report.get("model_version"),
+        "failed_checks": [{"check_name": c["check_name"], "details": c["details"]} for c in failed],
+    }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(output_path, "x", encoding="utf-8") as fh:  # never overwrite a record
+        json.dump(record, fh, indent=2)
+    return record
+
+
+def main(argv: List[str]) -> int:
+    """`gate` runs the PR-gate; `exception-report` records an override."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="ch11_scripts.py", description=main.__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    gate = commands.add_parser("gate")
+    gate.add_argument("--reports-dir", type=Path, required=True)
+    gate.add_argument("--deployment-type", choices=("chat", "rag", "agent"), required=True)
+    gate.add_argument("--model-version", required=True)
+    gate.add_argument("--output", type=Path, default=Path("gate-report.json"))
+    override = commands.add_parser("exception-report")
+    override.add_argument("--gate-report", type=Path, required=True)
+    for flag in ("ticket", "reason", "engineer", "manager", "follow-up-ticket", "expires-at"):
+        override.add_argument(f"--{flag}", required=True)
+    override.add_argument("--output", type=Path, default=Path("exception-report.json"))
+    args = parser.parse_args(argv)
+
+    if args.command == "gate":
+        return run_gate_from_directory(
+            args.reports_dir, args.deployment_type, args.model_version, args.output
+        )
+    write_exception_report(
+        json.loads(args.gate_report.read_text(encoding="utf-8")),
+        args.ticket, args.reason, args.engineer, args.manager,
+        args.follow_up_ticket, args.expires_at, args.output,
+    )
+    print(f"Exception report written to {args.output}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # 10. Reference stacks
 # ---------------------------------------------------------------------------
 
@@ -1871,12 +2134,12 @@ from langchain_openai import ChatOpenAI
 from langchain.schema import HumanMessage, SystemMessage
 from nemoguardrails import RailsConfig, LLMRails
 
-# 1. Initialize hardened LLM with NeMo Guardrails
-rails_config = RailsConfig.from_path("config/nemo/")
-rails = LLMRails(config=rails_config)
-
-# 2. LangChain model (used by NeMo under the hood)
+# 1. LangChain model, handed to NeMo below
 llm = ChatOpenAI(model="gpt-4o", temperature=0.0)
+
+# 2. NeMo Guardrails around that model
+rails_config = RailsConfig.from_path("config/nemo/")
+rails = LLMRails(config=rails_config, llm=llm)
 
 # 3. Handle user message through guardrails
 async def handle_message(user_message: str) -> str:
@@ -1886,30 +2149,21 @@ async def handle_message(user_message: str) -> str:
 
 REFERENCE_STACK_RAG_LLAMAINDEX = """\
 # Reference stack: RAG with LlamaIndex + Pinecone + Guardrails AI
-# Requires: llama-index==0.14.24, pinecone-client==4.1.0, guardrails-ai==0.6.8
+# Requires: llama-index==0.14.24, llama-index-vector-stores-pinecone,
+#           pinecone-client==4.1.0, guardrails-ai==0.6.8
 
-import pinecone
-from llama_index.core import VectorStoreIndex, StorageContext
-from llama_index.vector_stores.pinecone import PineconeVectorStore
-import guardrails as gd
+import os
 
-# 1. Pinecone vector store
-pc = pinecone.Pinecone(api_key=os.environ["PINECONE_API_KEY"])
-index = pc.Index("production-kb")
-vector_store = PineconeVectorStore(pinecone_index=index)
-storage_context = StorageContext.from_defaults(vector_store=vector_store)
-query_engine = VectorStoreIndex.from_vector_store(vector_store).as_query_engine()
+from ch11_scripts import build_hardened_rag_app
 
-# 2. Guardrails AI wrapper
-guard = build_guardrails_ai_rag_pipeline()  # from ch11_scripts.py
-
-def rag_query(question: str) -> str:
-    # Retrieve
-    context_nodes = query_engine.retrieve(question)
-    context = " ".join(n.get_content() for n in context_nodes)
-    # Generate + validate
-    result = run_guardrails_ai_rag(guard, question, context, openai.completion)
-    return result["validated_output"] or "I could not find a reliable answer."
+def rag_query(question: str, tenant_id: str) -> str:
+    # The builder applies the tenant_id metadata filter and validates the answer.
+    app = build_hardened_rag_app(
+        pinecone_api_key=os.environ["PINECONE_API_KEY"],
+        index_name="production-kb",
+        tenant_id=tenant_id,
+    )
+    return app.query(question)["answer"]
 """
 
 REFERENCE_STACK_AGENT_LANGGRAPH = """\
@@ -1919,7 +2173,7 @@ REFERENCE_STACK_AGENT_LANGGRAPH = """\
 # NOTE: guardrails_node below is a lightweight keyword-substring check, not
 # a NeMo Guardrails integration -- it never imports or calls nemoguardrails.
 # For dialogue-aware, multi-turn scope enforcement, wire this node to
-# nemoguardrails==0.12.0 instead (see Listing 11.8 and build_hardened_agent()
+# nemoguardrails==0.12.0 instead (see Listing 11.10 and build_hardened_agent()
 # in this file for the fuller MCP-allowlist + human-approval-gate version).
 
 from langgraph.graph import StateGraph, END
@@ -1964,7 +2218,7 @@ agent = graph.compile()
 
 # ---------------------------------------------------------------------------
 # 10b. HardenedChatAssistant, HardenedRAGApp, HardenedAgent
-#      (Listings 11.6, 11.7, 11.8 — section 11.7)
+#      (Listings 11.8, 11.9, 11.10 — section 11.7)
 # ---------------------------------------------------------------------------
 
 def build_hardened_chat_assistant(
@@ -1976,13 +2230,13 @@ def build_hardened_chat_assistant(
 ) -> "Any":
     """
     Builds a hardened LangChain chat assistant with NeMo Guardrails
-    (Listing 11.6). The Colang policies apply to the full conversation
+    (Listing 11.8). The Colang policies apply to the full conversation
     context, including the system prompt, because the system prompt is
     passed into the same message list NeMo evaluates.
 
     Pass a PresidioMiddleware instance to scrub PII from the user message
     and the reply before/after the NeMo call, matching the production
-    deployment described after Listing 11.6 (this listing shows the two
+    deployment described after Listing 11.8 (this listing shows the two
     layers separately; in deployed code both run in sequence).
 
     Requires: langchain==0.3.27, langchain-openai==0.2.0, nemoguardrails==0.12.0
@@ -1995,15 +2249,15 @@ def build_hardened_chat_assistant(
             self.rails = None
             self.llm = None
             try:
-                from nemoguardrails import LLMRails, RailsConfig
-                self.rails = LLMRails(RailsConfig.from_path(rails_config_path))
-            except ImportError:
-                pass  # rails stays None; respond() raises a clear error below
-            try:
                 from langchain_openai import ChatOpenAI
                 self.llm = ChatOpenAI(model=model, temperature=temperature)
             except ImportError:
-                pass
+                pass  # NeMo falls back to the model in its own config
+            try:
+                from nemoguardrails import LLMRails, RailsConfig
+                self.rails = LLMRails(RailsConfig.from_path(rails_config_path), llm=self.llm)
+            except ImportError:
+                pass  # rails stays None; respond() raises a clear error below
 
         async def respond(self, user_message: str, session_id: str) -> str:
             if self.rails is None:
@@ -2037,16 +2291,17 @@ def build_hardened_rag_app(
 ) -> "Any":
     """
     Builds a hardened LlamaIndex + Pinecone RAG application with tenant
-    isolation and output validation (Listing 11.7).
+    isolation and output validation (Listing 11.9).
 
     The `vector_store_kwargs={"filter": {"tenant_id": tenant_id}}` scopes
-    every retrieval to the requesting tenant's namespace regardless of
+    every retrieval to vectors whose tenant_id metadata matches the tenant, regardless of
     semantic similarity to other tenants' documents (chapter 5). When
-    `max_document_age_days` is set, source nodes older than that threshold
-    are dropped before the answer is returned (the source-freshness check
-    described after Listing 11.7).
+    `max_document_age_days` is set, nodes older than that threshold, or with no
+    numeric `created_at`, are removed before synthesis (the source-freshness check
+    described after Listing 11.9).
 
-    Requires: llama-index==0.14.24, pinecone-client==4.1.0, guardrails-ai==0.6.8
+    Requires: llama-index==0.14.24, llama-index-vector-stores-pinecone,
+    pinecone-client==4.1.0, guardrails-ai==0.6.8
     """
 
     class HardenedRAGApp:
@@ -2068,16 +2323,29 @@ def build_hardened_rag_app(
                 index = VectorStoreIndex.from_vector_store(
                     vector_store, storage_context=storage_context
                 )
-                # Tenant isolation: every query is scoped to this tenant's namespace.
+                engine_kwargs: Dict[str, Any] = {}
+                if max_document_age_days:
+                    from llama_index.core.postprocessor.types import BaseNodePostprocessor
+
+                    drop_stale = self._drop_stale_sources
+
+                    class FreshOnly(BaseNodePostprocessor):
+                        def _postprocess_nodes(self, nodes, query_bundle=None):
+                            return drop_stale(nodes)
+
+                    engine_kwargs["node_postprocessors"] = [FreshOnly()]
+                # Tenant isolation: every query is filtered to this tenant's tenant_id metadata.
                 self.query_engine = index.as_query_engine(
                     similarity_top_k=similarity_top_k,
                     vector_store_kwargs={"filter": {"tenant_id": tenant_id}},
+                    **engine_kwargs,
                 )
             except ImportError:
                 self.query_engine = None  # query() raises a clear error below
 
             # No try/except: without the guard the app must not start.
             self.guard = build_guardrails_ai_rag_pipeline()
+            verify_rag_guard(self.guard)
 
         def _drop_stale_sources(self, source_nodes: List[Any]) -> List[Any]:
             if not self.max_document_age_days:
@@ -2087,18 +2355,19 @@ def build_hardened_rag_app(
             for node in source_nodes:
                 metadata = getattr(node, "metadata", {}) or {}
                 created_at = metadata.get("created_at")
-                if created_at is None or created_at >= cutoff_ts:
+                if isinstance(created_at, (int, float)) and created_at >= cutoff_ts:
                     fresh.append(node)
             return fresh
 
         def query(self, user_query: str) -> Dict[str, Any]:
             if self.query_engine is None:
                 raise RuntimeError(
-                    "llama-index and pinecone-client are not installed. "
-                    "Install llama-index==0.14.24, pinecone-client==4.1.0."
+                    "RAG dependencies are not installed. Install llama-index==0.14.24, "
+                    "llama-index-vector-stores-pinecone, pinecone-client==4.1.0."
                 )
             response = self.query_engine.query(user_query)
-            source_nodes = self._drop_stale_sources(getattr(response, "source_nodes", []) or [])
+            retrieved = getattr(response, "source_nodes", []) or []
+            source_nodes = self._drop_stale_sources(retrieved)
             sources = [
                 getattr(node, "node_id", f"source-{i}") for i, node in enumerate(source_nodes)
             ]
@@ -2110,6 +2379,11 @@ def build_hardened_rag_app(
                 outcome = self.guard.validate(json.dumps({"answer": answer}))
                 checked = outcome.validated_output["answer"] if outcome.validation_passed else None
             except Exception:
+                checked = None
+            # With a freshness limit, an answer built on stale or no sources is withheld.
+            if self.max_document_age_days and (
+                not source_nodes or len(source_nodes) < len(retrieved)
+            ):
                 checked = None
             answer = checked or "I could not find a reliable answer."
 
@@ -2124,7 +2398,7 @@ def build_hardened_agent(
     high_risk_tools: Optional[set[str]] = None,
 ) -> "HardenedAgent":
     """
-    Builds a hardened agent-control wrapper with three controls (Listing 11.8):
+    Builds a hardened agent-control wrapper with three controls (Listing 11.10):
       - Tool allowlist enforcement
       - Tool call rate limiting
       - Human approval gate for high-risk actions
@@ -2139,7 +2413,7 @@ def build_hardened_agent(
     Every rejected tool call is appended to `scope_violations` on the
     session state rather than silently failing, giving the security team
     visibility into what the agent tried to do but couldn't (see the prose
-    following Listing 11.8).
+    following Listing 11.10).
     """
     high_risk_tools = high_risk_tools or {"write_file", "send_email", "delete_record"}
 
@@ -2196,7 +2470,7 @@ def build_hardened_agent(
 
 # ---------------------------------------------------------------------------
 # 11. MigrationStep / generate_migration_plan
-#     (Listing 11.8b — section 11.7.4, migration path for existing deployments)
+#     (Listing 11.11 — section 11.7.4, migration path for existing deployments)
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -2235,7 +2509,7 @@ MIGRATION_STEPS = {
         ),
         MigrationStep(
             5, "input_guardrail", "Add NeMo Guardrails with embedded intent classification",
-            3, "high", "step 3", "Revert to direct rails.generate_async call",
+            3, "high", "step 3", "Remove the NeMo rails and call the gateway client directly",
             "Injection detection rate log",
         ),
         MigrationStep(
@@ -2258,7 +2532,7 @@ MIGRATION_STEPS = {
         ),
         MigrationStep(
             3, "retrieval_anomaly_monitoring",
-            "Add an Arize Phoenix or Langfuse alert on retrieved-document embedding drift",
+            "Add a monitoring job that alerts on retrieved-document embedding drift",
             1, "medium", "step 2", "Disable the drift alert rule",
             "Baseline embedding-distribution snapshot + alert config",
         ),
@@ -2333,6 +2607,9 @@ def print_migration_plan(deployment_type: str, completed_layers: Optional[List[s
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        sys.exit(main(sys.argv[1:]))
+
     import tempfile
 
     print("=" * 70)
@@ -2434,16 +2711,26 @@ if __name__ == "__main__":
     print("\n--- PR Hardening Gate (ten checks) ---")
 
     class _StubAnnexIVPackage:
+        model_version = "demo-model-version"
+
         def completeness_score(self) -> float:
-            return 0.93
+            return 1.0
+
+        def missing_or_stale_artifacts(self) -> list:
+            return []
+
+    demo_ci = dict(ci_report["results"]["deepeval"])
+    if "allow_stubs=True" in (demo_ci.get("error") or ""):
+        demo_ci["error"] = None  # demo only: the gate fails any report with an error
 
     gate = PRHardeningGate(
         deployment_type="rag",
         annex_iv_package=_StubAnnexIVPackage(),
+        current_model_version="demo-model-version",
         hallucination_report={"faithfulness_score": 0.91, "passed": True},
         retrieval_grounding_report={"context_precision": 0.82, "answer_relevancy": 0.86},
         ci_eval_report={
-            **ci_report["results"]["deepeval"],
+            **demo_ci,
             "shadow_traffic": {"recommendation_code": "promote", "mean_delta": 0.01},
             "canary": {"passed": True, "error_rate_delta": -0.002},
         },

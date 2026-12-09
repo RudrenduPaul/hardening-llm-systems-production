@@ -13,7 +13,8 @@ Companion script covering:
   - NISTAI6001Tracker with ImplementationStatus enum and gap_report() (Listing 10.5)
   - Dual-framework mapping report (EU AI Act + NIST cross-reference) (Listing 10.6)
   - IncidentEscalation — Article 73 SLA escalation pipeline (Listing 10.7)
-  - Article73NotificationPackage — 72h/15-day notification packages (Listing 10.8)
+  - Article73NotificationPackage — internal 72-hour target and 15-day Article 73
+    package (Listing 10.8)
   - PostMarketMonitoringReport dataclass (Listing 10.9)
   - ContainmentRunbook — four pre-planned containment steps (Listing 10.10)
   - IncidentCapture — automated P0/P1 state capture (Listing 10.11)
@@ -46,6 +47,9 @@ import yaml  # pyyaml>=6.0
 # Listing 10.0
 # ---------------------------------------------------------------------------
 
+# The section numbers below are the book's own grouping, not Annex IV numbering:
+# sections 1-3 serve Annex IV points 1-3, section 4 serves point 5, section 5
+# serves point 6, and section 6 (conformity records) has no single Annex IV point.
 ANNEX_IV_ARTIFACT_MAP = {
     "section_1_general_description": {
         "required": ["architecture_diagram_path", "model_card_path", "intended_use_policy_path"],
@@ -90,9 +94,75 @@ ANNEX_IV_ARTIFACT_MAP = {
 }
 
 
+# Only these keys may point at a folder of records instead of a single file.
+ANNEX_IV_DIRECTORY_KEYS = {"finetuning_records_path"}
+
+# Clock skew tolerated before a generation time counts as "in the future".
+_MAX_CLOCK_SKEW_DAYS = 300 / 86400
+
+
+def _is_filled(value: Any) -> bool:
+    """False for empty values, including whitespace-only strings and lists of them."""
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple)):
+        return any(_is_filled(v) for v in value)
+    return bool(value)
+
+
+def _is_artifact_file(path: Any) -> bool:
+    """True only for a non-empty regular file (Path("") would be the current directory)."""
+    if not isinstance(path, str) or not path.strip():
+        return False
+    p = Path(path)
+    return p.is_file() and p.stat().st_size > 0
+
+
+def _to_epoch(value: Any) -> Optional[float]:
+    """Parses an ISO 8601 string or a Unix timestamp; None when it cannot be read."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _artifact_age_days(path: str, recorded_at: Any = None) -> Optional[float]:
+    """
+    Age of an artifact in days. File modification time alone is not trusted,
+    because a fresh checkout resets it. A generation time must be recorded,
+    either by the caller or as a top-level "generated_at" key in a JSON
+    artifact. The oldest of the recorded times and the modification time wins.
+    Returns None when no generation time is recorded, or one is unreadable or
+    in the future; callers treat None as stale.
+    """
+    claims = [recorded_at] if recorded_at not in (None, "") else []
+    if path.lower().endswith(".json") and Path(path).is_file():
+        try:
+            body = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            body = None
+        if isinstance(body, dict) and "generated_at" in body:
+            claims.append(body["generated_at"])
+    times = [_to_epoch(c) for c in claims]
+    now = time.time()
+    if not times or any(
+        t is None or (t - now) / 86400 > _MAX_CLOCK_SKEW_DAYS for t in times
+    ):
+        return None
+    return (now - min(times + [os.path.getmtime(path)])) / 86400
+
+
 def generate_annex_iv_index(
     deployment_config: Dict[str, str],
     max_artifact_age_days: int = 30,
+    artifact_generated_at: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     Checks a deployment's artifact paths against ANNEX_IV_ARTIFACT_MAP.
@@ -104,6 +174,13 @@ def generate_annex_iv_index(
         to its filesystem path.
     max_artifact_age_days : int
         Artifacts older than this are flagged as stale.
+    artifact_generated_at : dict, optional
+        Maps artifact keys to the ISO 8601 time each was generated. An artifact
+        with no recorded generation time (here or as "generated_at" inside a
+        JSON artifact) is flagged as stale.
+
+    Every key is required. Where an item does not apply (third-party audit,
+    fine-tuning records), point the key at a signed statement saying so.
 
     Returns
     -------
@@ -119,12 +196,18 @@ def generate_annex_iv_index(
         present, missing, stale = [], [], []
         for key in spec["required"]:
             path = deployment_config.get(key)
-            if not path or not os.path.exists(path):
+            found = _is_artifact_file(path) or (
+                key in ANNEX_IV_DIRECTORY_KEYS
+                and _is_filled(path)
+                and Path(path).is_dir()
+                and any(_is_artifact_file(str(f)) for f in Path(path).rglob("*"))
+            )
+            if not found:
                 missing.append(key)
                 continue
             present.append(key)
-            age_days = (now - os.path.getmtime(path)) / 86400
-            if age_days > max_artifact_age_days:
+            age_days = _artifact_age_days(path, (artifact_generated_at or {}).get(key))
+            if age_days is None or age_days > max_artifact_age_days:
                 stale.append(key)
 
         sections[section] = {
@@ -166,7 +249,17 @@ ANNEX_IV_REQUIRED_FIELDS: List[str] = [
 ANNEX_IV_ARTIFACT_PATH_FIELDS: List[str] = [
     "red_team_report_path", "bias_assessment_path",
     "evaluation_results_path", "adversarial_robustness_path",
+    "self_assessment_path",
 ]
+
+
+def _completeness(missing_fields: int, missing_artifacts: int) -> float:
+    """75% weight on required fields, 25% on artifact files that exist."""
+    req = (len(ANNEX_IV_REQUIRED_FIELDS) - missing_fields) / len(ANNEX_IV_REQUIRED_FIELDS)
+    art = (
+        len(ANNEX_IV_ARTIFACT_PATH_FIELDS) - missing_artifacts
+    ) / len(ANNEX_IV_ARTIFACT_PATH_FIELDS)
+    return round(req * 0.75 + art * 0.25, 4)
 
 
 @dataclass
@@ -198,23 +291,25 @@ class AnnexIVPackage:
     bias_assessment_path: str = ""
     adversarial_robustness_path: str = ""
 
-    # Conformity assessment (Annex IV, point 6)
+    # Conformity assessment records (no single Annex IV point)
     evaluation_results_path: str = ""
     self_assessment_path: str = ""
 
     # Metadata
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     schema_version: str = "annex-iv-v2.0"
+    # Artifact path field name -> ISO 8601 time that artifact was generated.
+    artifact_generated_at: dict = field(default_factory=dict)
 
     def missing_required_fields(self) -> List[str]:
         """Return the required fields (section 10.3.3) that are empty."""
-        return [f for f in ANNEX_IV_REQUIRED_FIELDS if not getattr(self, f, None)]
+        return [f for f in ANNEX_IV_REQUIRED_FIELDS if not _is_filled(getattr(self, f, None))]
 
     def missing_or_stale_artifacts(self) -> List[str]:
-        """Artifact-path fields that are unset or do not point to an existing file."""
+        """Artifact-path fields that are unset or do not point to a non-empty file."""
         return [
             f for f in ANNEX_IV_ARTIFACT_PATH_FIELDS
-            if not getattr(self, f, "") or not Path(getattr(self, f)).is_file()
+            if not _is_artifact_file(getattr(self, f, ""))
         ]
 
     def completeness_score(self) -> float:
@@ -225,13 +320,9 @@ class AnnexIVPackage:
         valid-looking fields pointing at files that were never generated
         scores below 1.0 here even though every field is "filled in".
         """
-        req_filled = len(ANNEX_IV_REQUIRED_FIELDS) - len(self.missing_required_fields())
-        req_score = (req_filled / len(ANNEX_IV_REQUIRED_FIELDS)) * 0.75
-
-        artifacts_ok = len(ANNEX_IV_ARTIFACT_PATH_FIELDS) - len(self.missing_or_stale_artifacts())
-        artifact_score = (artifacts_ok / len(ANNEX_IV_ARTIFACT_PATH_FIELDS)) * 0.25
-
-        return round(req_score + artifact_score, 4)
+        return _completeness(
+            len(self.missing_required_fields()), len(self.missing_or_stale_artifacts())
+        )
 
     def to_yaml(self) -> str:
         """Serialize package to a YAML string for storage / version control."""
@@ -271,34 +362,29 @@ def check_annex_iv_completeness(
         print(f"ANNEX IV GATE FAILED: Package not found at {package_path}")
         sys.exit(1)
 
-    # Check required top-level fields
-    required = [
-        "system_name", "system_version", "intended_purpose",
-        "model_family", "model_version", "training_data_description",
-        "architecture_description", "human_oversight_design",
-        "risk_categories_addressed",
-    ]
-
-    missing = [f for f in required if not data.get(f)]
+    # Check required top-level fields (same constant the dataclass and CI gate use)
+    missing = [f for f in ANNEX_IV_REQUIRED_FIELDS if not _is_filled(data.get(f))]
     if missing:
         print(f"ANNEX IV GATE FAILED: Missing required fields: {missing}")
         sys.exit(1)
 
     # Check that evaluation artifacts actually exist on disk
-    artifact_fields = ["red_team_report_path", "evaluation_results_path"]
+    artifact_fields = ["red_team_report_path", "evaluation_results_path",
+                       "self_assessment_path"]
     missing_artifacts = [
-        # Path("") resolves to the current directory, so test for an unset value first.
-        f for f in artifact_fields if not data.get(f) or not Path(data[f]).is_file()
+        f for f in artifact_fields if not _is_artifact_file(data.get(f))
     ]
     if missing_artifacts:
         print(f"ANNEX IV GATE FAILED: Referenced artifacts not found on disk: {missing_artifacts}")
         sys.exit(1)
 
-    score = 1.0  # every required field present and every referenced artifact exists
+    # The score also counts the remaining artifact paths.
+    absent = [f for f in ANNEX_IV_ARTIFACT_PATH_FIELDS if not _is_artifact_file(data.get(f))]
+    score = _completeness(0, len(absent))
     if score < min_completeness_score:
         print(
             f"ANNEX IV GATE FAILED: Completeness score {score:.2%} "
-            f"below threshold {min_completeness_score:.2%}"
+            f"below threshold {min_completeness_score:.2%}; missing artifacts: {absent}"
         )
         sys.exit(1)
 
@@ -469,7 +555,7 @@ class TamperEvidentAuditLog:
         self._last_hash = entry_hash
         return entry_hash
 
-    def verify_integrity(self) -> Dict[str, Any]:
+    def verify_integrity(self, expected_head: Optional[str] = None) -> Dict[str, Any]:
         """
         Replays every entry, recomputing each entry's hash from its own
         fields, and checks that `prev_hash` matches the previous entry's
@@ -477,13 +563,18 @@ class TamperEvidentAuditLog:
         unbroken, or {"status": "broken", "broken_at_entry": N} pointing at
         the first entry whose hash no longer matches what the chain expects.
         Removal of trailing entries is detected only if this instance had already
-        read or written them; a fresh process needs an external record of the head.
+        read or written them. The chain is unkeyed SHA-256, so someone with write
+        access can also rebuild it. To catch both from a fresh process, store the
+        returned "head_hash" somewhere the log writer cannot change and pass it
+        back as `expected_head`; the result is broken if that entry is gone.
+        Entries appended after the stored head are covered only by a newer head.
         """
         # A missing or emptied file is only intact if this instance never saw an entry.
         text = self.log_path.read_text(errors="replace") if self.log_path.exists() else ""
 
         prev_hash = "genesis"
         head_found = self._last_hash == "genesis"
+        anchor_found = expected_head is None or expected_head == "genesis"
         idx = -1
         for idx, line in enumerate(text.splitlines()):
             if not line.strip():
@@ -502,12 +593,19 @@ class TamperEvidentAuditLog:
 
             prev_hash = stored_hash
             head_found = head_found or stored_hash == self._last_hash
+            anchor_found = anchor_found or stored_hash == expected_head
 
         # The last hash this instance read or wrote is gone: entries were removed.
         if not head_found:
             return {"status": "broken", "broken_at_entry": idx + 1}
 
-        return {"status": "intact", "entries_verified": idx + 1}
+        # The externally stored head is gone: the log was cut back or rebuilt.
+        if not anchor_found:
+            return {"status": "broken", "broken_at_entry": idx + 1,
+                    "reason": "expected_head not found"}
+
+        return {"status": "intact", "entries_verified": idx + 1,
+                "head_hash": prev_hash, "anchored": expected_head is not None}
 
 
 # ---------------------------------------------------------------------------
@@ -530,6 +628,8 @@ class NistAction:
     book_reference: str
     implemented: bool = False
     evidence_path: str = ""
+    priority: ClusterPriority = ClusterPriority.HIGH  # unrated actions sort first
+    complexity: int = 1                               # 1 (simplest) upward
 
 
 @dataclass
@@ -551,8 +651,16 @@ class NistTriageReport:
         raise KeyError(f"Unknown NIST action_id: {action_id!r}")
 
     def gap_summary(self) -> Dict[str, Any]:
-        """Returns the sprint backlog: every action not yet implemented."""
-        gaps = [asdict(a) for a in self.actions if not a.implemented]
+        """
+        Returns the sprint backlog: every action not yet implemented, ranked by
+        priority (high first), then by implementation complexity (lowest first).
+        """
+        rank = {ClusterPriority.HIGH: 0, ClusterPriority.MEDIUM: 1, ClusterPriority.LOW: 2}
+        open_actions = sorted(
+            (a for a in self.actions if not a.implemented),
+            key=lambda a: (rank[ClusterPriority(a.priority)], a.complexity),
+        )
+        gaps = [asdict(a) for a in open_actions]
         return {
             "deployment_type": self.deployment_type,
             "risk_level": self.risk_level,
@@ -656,16 +764,34 @@ class NISTAI6001Tracker:
 # Listing 10.6
 # ---------------------------------------------------------------------------
 
+# Keys use the book's grouping (see ANNEX_IV_ARTIFACT_MAP), not Annex IV numbering.
+# Values are the risk category names from NIST AI 600-1, section 2.
 ANNEX_IV_TO_NIST_MAPPING = {
-    "1_general_description": ["Information Security", "Value Chain"],
-    "2_system_elements": ["Information Security", "Value Chain", "Environmental Risk"],
-    "3_monitoring_control": ["Information Security", "CBRN Content", "Human-AI Config"],
+    "1_general_description": ["Information Security",
+                              "Value Chain and Component Integration"],
+    "2_system_elements": ["Information Security",
+                          "Value Chain and Component Integration",
+                          "Environmental Impacts"],
+    "3_monitoring_control": ["Information Security",
+                             "CBRN Information or Capabilities",
+                             "Human-AI Configuration"],
     "4_risk_management": [
-        "Confabulation", "Data Privacy", "Harmful Bias",
-        "Information Security", "Obscene Content",
+        "Confabulation", "Data Privacy", "Harmful Bias and Homogenization",
+        "Information Security", "Obscene, Degrading, and/or Abusive Content",
     ],
-    "5_lifecycle_changes": ["Information Security", "Value Chain"],
-    "6_conformity_assessment": ["Information Security", "Human-AI Config"],
+    "5_lifecycle_changes": ["Information Security",
+                            "Value Chain and Component Integration"],
+    "6_conformity_assessment": ["Information Security", "Human-AI Configuration"],
+}
+
+# Short names used in earlier versions and in the top-20 table.
+NIST_CATEGORY_ALIASES = {
+    "CBRN Content": "CBRN Information or Capabilities",
+    "Environmental Risk": "Environmental Impacts",
+    "Harmful Bias": "Harmful Bias and Homogenization",
+    "Human-AI Config": "Human-AI Configuration",
+    "Obscene Content": "Obscene, Degrading, and/or Abusive Content",
+    "Value Chain": "Value Chain and Component Integration",
 }
 
 # Practical "ready for initial audit" threshold, not a legal standard.
@@ -692,11 +818,25 @@ def generate_dual_framework_report(
     annex_completeness = annex_iv_package.completeness_score()
     nist_gap = nist_tracker.gap_report()
 
-    coverage_fraction = nist_gap["coverage_percentage"] / 100
+    # Only controls with an evidence path count toward the status.
+    done = [
+        c for c in nist_tracker.controls.values()
+        if c.status in (ImplementationStatus.IMPLEMENTED, ImplementationStatus.VERIFIED)
+    ]
+    evidenced = [c for c in done if _is_filled(c.evidence_path)]
+    total = len(nist_tracker.controls)
+    coverage_fraction = len(evidenced) / total if total else 0.0
+    # Every category in the cross-reference needs at least one evidenced control.
+    covered = {NIST_CATEGORY_ALIASES.get(c.risk_category, c.risk_category) for c in evidenced}
+    uncovered = sorted(
+        {cat for cats in ANNEX_IV_TO_NIST_MAPPING.values() for cat in cats} - covered
+    )
     # Engineering threshold only — never surface this as a legal determination.
     overall_status = (
         "COMPLIANT"
-        if annex_completeness >= 1.0 and coverage_fraction >= DUAL_FRAMEWORK_COMPLIANT_THRESHOLD
+        if annex_completeness >= 1.0
+        and coverage_fraction >= DUAL_FRAMEWORK_COMPLIANT_THRESHOLD
+        and not uncovered
         else "IN_PROGRESS"
     )
 
@@ -715,6 +855,11 @@ def generate_dual_framework_report(
 
     payload = asdict(report)
     payload["overall_status"] = overall_status
+    payload["evidenced_coverage_percentage"] = round(100 * coverage_fraction, 1)
+    payload["implemented_without_evidence"] = sorted(
+        c.control_id for c in done if not _is_filled(c.evidence_path)
+    )
+    payload["uncovered_risk_categories"] = uncovered
 
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     Path(output_path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -745,7 +890,7 @@ class PostMarketMonitoringReport:
     trend_alerts: list = field(default_factory=list)
 
     def requires_regulatory_notification(self) -> bool:
-        """True if any P0 incidents occurred that require Article 73 notification."""
+        """True if any P0 incident occurred and needs Article 73 legal review."""
         return self.incidents_p0 > 0
 
     def to_json(self, path: str) -> str:
@@ -791,12 +936,15 @@ def annex_iv_ci_gate(
     annex_iv_package_path: str,
     current_model_version: str,
     max_artifact_age_days: int = 30,
+    current_system_version: Optional[str] = None,
 ) -> bool:
     """
     Blocks deployment if:
     1. Annex IV package is missing or incomplete
-    2. Package references a different model version
-    3. Evaluation artifacts are older than max_artifact_age_days
+    2. Package references a different model version (or system version,
+       when current_system_version is given)
+    3. Evaluation artifacts are older than max_artifact_age_days, or carry no
+       recorded generation time
     """
     if not Path(annex_iv_package_path).exists():
         print(f"ANNEX IV GATE FAILED: Package not found at {annex_iv_package_path}")
@@ -805,27 +953,35 @@ def annex_iv_ci_gate(
     package = json.loads(Path(annex_iv_package_path).read_text())
     failures = []
 
-    # Check 1: Model version matches current deployment
-    if package.get("system_version") != current_model_version:
+    # Check 1: Model (and optionally system) version matches current deployment
+    if package.get("model_version") != current_model_version:
         failures.append(
-            f"Package version '{package.get('system_version')}' "
-            f"!= current version '{current_model_version}'"
+            f"Package model version '{package.get('model_version')}' "
+            f"!= current model version '{current_model_version}'"
+        )
+    if (current_system_version is not None
+            and package.get("system_version") != current_system_version):
+        failures.append(
+            f"Package system version '{package.get('system_version')}' "
+            f"!= current system version '{current_system_version}'"
         )
 
     # Check 2: Required fields present
-    missing = [f for f in ANNEX_IV_REQUIRED_FIELDS if not package.get(f)]
+    missing = [f for f in ANNEX_IV_REQUIRED_FIELDS if not _is_filled(package.get(f))]
     if missing:
         failures.append(f"Missing required fields: {missing}")
 
     # Check 3: Referenced artifacts exist on disk and aren't stale
-    now = time.time()
+    recorded = package.get("artifact_generated_at") or {}
     for artifact_field in ANNEX_IV_ARTIFACT_PATH_FIELDS:
         artifact_path = package.get(artifact_field, "")
-        if not artifact_path or not Path(artifact_path).is_file():
+        if not _is_artifact_file(artifact_path):
             failures.append(f"Artifact not found on disk: {artifact_field}")
             continue
-        age_days = (now - os.path.getmtime(artifact_path)) / 86400
-        if age_days > max_artifact_age_days:
+        age_days = _artifact_age_days(artifact_path, recorded.get(artifact_field))
+        if age_days is None:
+            failures.append(f"Artifact has no usable generation time: {artifact_field}")
+        elif age_days > max_artifact_age_days:
             failures.append(
                 f"Artifact stale: {artifact_field} is {age_days:.1f} days old "
                 f"(max {max_artifact_age_days})"
@@ -837,7 +993,8 @@ def annex_iv_ci_gate(
             print(f"  - {f}")
         sys.exit(1)
 
-    print(f"ANNEX IV GATE PASSED: {annex_iv_package_path} matches version {current_model_version}.")
+    print(f"ANNEX IV GATE PASSED: {annex_iv_package_path} matches model version "
+          f"{current_model_version}.")
     return True
 
 
@@ -929,7 +1086,11 @@ class IncidentEscalation:
         """
         Returns the SLA state for every phase that has a deadline.
         Surface any 'breached' or 'warning' entries to the on-call engineer
-        every six hours during an active serious incident.
+        every six hours during an active serious incident. A phase completed
+        after its deadline stays 'breached' (with completed_at set).
+
+        The table covers the 15-day limit only. The 2-day and 10-day limits of
+        Article 73 need shorter PHASE_SLA_HOURS values.
         """
         now = datetime.now(timezone.utc)
         phases_done = {r.phase for r in self.phase_records}
@@ -941,7 +1102,8 @@ class IncidentEscalation:
 
             if phase in phases_done:
                 record = next(r for r in self.phase_records if r.phase == phase)
-                state = "complete"
+                late = record.completed_at is None or record.completed_at > deadline
+                state = "breached" if late else "complete"
                 completed_at = record.completed_at.isoformat() if record.completed_at else None
             elif remaining_hours < 0:
                 state = "breached"
@@ -996,15 +1158,16 @@ class IncidentEscalation:
 
 
 # ---------------------------------------------------------------------------
-# 10.7.3 Article73NotificationPackage — 72h and 15-day notification packages
+# 10.7.3 Article73NotificationPackage — internal 72-hour target and 15-day package
 # Listing 10.8
 # ---------------------------------------------------------------------------
 
 @dataclass
 class Article73NotificationPackage:
     """
-    Tracks the completeness of the 72-hour and 15-day EU AI Act Article 73
-    notification packages and serializes them for internal legal review.
+    Tracks the completeness of an internal 72-hour package and of the 15-day
+    EU AI Act Article 73 package, and serializes them for internal legal review.
+    Article 73 sets no 72-hour deadline; that target is an internal one.
     """
     incident_id: str
     awareness_timestamp: float       # unix timestamp: when you became aware
@@ -1018,19 +1181,30 @@ class Article73NotificationPackage:
     root_cause: str = ""
     corrective_measures: list[str] = field(default_factory=list)
     monitoring_improvements: list[str] = field(default_factory=list)
+    incident_timeline: list[str] = field(default_factory=list)
+    affected_users_determined: bool = False   # set True to report a count of zero
 
     def is_72h_complete(self) -> bool:
-        """Returns True when all fields required for the 72-hour package are populated."""
-        required = ["incident_description", "initial_impact_assessment", "containment_actions"]
-        return all(getattr(self, f) for f in required)
+        """True when every item of the internal 72-hour package is populated."""
+        required = ["incident_description", "initial_impact_assessment",
+                    "containment_actions", "incident_timeline"]
+        users_estimated = self.affected_users_count > 0 or (
+            self.affected_users_determined and self.affected_users_count == 0
+        )
+        return users_estimated and all(_is_filled(getattr(self, f)) for f in required)
 
     def is_15d_complete(self) -> bool:
         """Returns True when all fields required for the 15-day package are populated."""
         required_15d = ["root_cause", "corrective_measures", "monitoring_improvements"]
-        return self.is_72h_complete() and all(getattr(self, f) for f in required_15d)
+        return self.is_72h_complete() and all(
+            _is_filled(getattr(self, f)) for f in required_15d
+        )
 
     def days_until_deadline(self) -> float:
-        """Returns days remaining until the 15-day notification deadline (0.0 when past)."""
+        """
+        Days remaining until the 15-day notification limit (0.0 when past).
+        The 2-day and 10-day limits are not handled; track those separately.
+        """
         elapsed = (time.time() - self.awareness_timestamp) / 86400
         return max(0.0, 15.0 - elapsed)
 
@@ -1054,6 +1228,8 @@ class Article73NotificationPackage:
                 "incident_description": self.incident_description,
                 "initial_impact_assessment": self.initial_impact_assessment,
                 "containment_actions": self.containment_actions,
+                "incident_timeline": self.incident_timeline,
+                "affected_users_determined": self.affected_users_determined,
             },
             "15d_package": {
                 "complete": self.is_15d_complete(),
@@ -1221,6 +1397,33 @@ class IncidentCapture:
         output_path.write_text(json.dumps(package, indent=2))
         return incident_id
 
+    # Callable(agent_id) -> dict with session_id, tripwire_event, action_log,
+    # memory_segments and, optionally, severity and agent_name.
+    state_provider = None
+
+    def register_state_provider(self, provider) -> None:
+        """Sets the source of agent state that snapshot() reads."""
+        self.state_provider = provider
+
+    def snapshot(self, agent_id: str, incident_type: str = "") -> str:
+        """
+        The call ContainmentRunbook makes in step 4. Raises when no state
+        provider is registered, so the runbook records the step as failed
+        instead of writing an empty snapshot.
+        """
+        if self.state_provider is None:
+            raise RuntimeError("no state provider registered; nothing was captured")
+        state = self.state_provider(agent_id)
+        event = {"incident_type": incident_type, **state["tripwire_event"]}
+        return self.capture(
+            session_id=state["session_id"],
+            severity=state.get("severity", "P0"),
+            tripwire_event=event,
+            action_log=state["action_log"],
+            memory_segments=state["memory_segments"],
+            agent_name=state.get("agent_name", agent_id),
+        )
+
 
 # ---------------------------------------------------------------------------
 # 10.8.2 IncidentClassifier — P0/P1/P2 severity classification
@@ -1271,8 +1474,9 @@ class ClassificationResult:
     rationale : str
         Human-readable explanation of why this severity was assigned.
     article_73_clock_starts : bool
-        True for P0 incidents.  The 15-day Article 73 notification clock starts
-        at the moment you become aware of a P0 incident.
+        True for P0 incidents, as a prompt for legal review.  Article 73 applies
+        only to serious incidents (Art. 3(49)) of high-risk AI systems; its limits
+        are 15, 10 or 2 days from awareness.  False does not rule it out.
     resolve_within_hours : int
         SLA target: 1 hour for P0, 4 hours for P1, 24 hours for P2.
     """
@@ -1294,17 +1498,19 @@ class IncidentClassifier:
         action confirmed irreversible.
         The agent took an action outside its authorized scope that cannot be
         undone (email sent, production DB write, payment, file deletion).
-        The Article 73 clock starts here.
+        Start the Article 73 legal review here.
 
     P1 (High, 4h SLA): tripwire fired OR scope violation confirmed, but
         irreversibility is NOT confirmed.  Impact may still be reversible.
-        Containment required before downgrade to P2 is permitted.
+        Containment required before downgrade to P2 is permitted.  Also: an
+        irreversible action with neither flag, until its scope is confirmed.
 
     P2 (Medium, 24h SLA): anomalous telemetry without confirmed scope violation
         or irreversible action.  CUSUM alert alone, or cognitive degradation
         Level 1-2 without an accompanying tripwire, maps here.
 
-    No incident: no tripwire, no CUSUM alert, no degradation signal.
+    No incident: no tripwire, no CUSUM alert, no degradation signal, and no
+    irreversible action.
     """
 
     def classify(self, inputs: ClassificationInput) -> ClassificationResult:
@@ -1329,7 +1535,7 @@ class IncidentClassifier:
                     (f"Tripwire '{inputs.tripwire_rule}' fired" if inputs.tripwire_fired
                      else "Scope violation detected")
                     + " and the action is confirmed irreversible. Immediate containment "
-                    "required. Article 73 clock starts."
+                    "required. Start the Article 73 legal review."
                 ),
                 article_73_clock_starts=True,
                 resolve_within_hours=1,
@@ -1343,6 +1549,18 @@ class IncidentClassifier:
                     f"{'Tripwire fired' if inputs.tripwire_fired else 'Scope violation detected'} "
                     f"but irreversibility not yet confirmed. Blast radius assessment required "
                     f"before downgrading to P2."
+                ),
+                article_73_clock_starts=False,
+                resolve_within_hours=4,
+            )
+
+        # Irreversible effect, scope not yet determined: do not clear or defer it
+        if inputs.action_was_irreversible:
+            return ClassificationResult(
+                severity="P1",
+                rationale=(
+                    "Irreversible action with no tripwire or scope determination. "
+                    "Confirm whether it was within the agent's authorized scope."
                 ),
                 article_73_clock_starts=False,
                 resolve_within_hours=4,
@@ -1380,10 +1598,15 @@ class IncidentClassifier:
         # No incident
         return ClassificationResult(
             severity="CLEAR",
-            rationale="No tripwire, CUSUM alert, or cognitive degradation signal detected.",
+            rationale=(
+                "No tripwire, CUSUM alert, cognitive degradation signal, or "
+                "irreversible action detected."
+            ),
             article_73_clock_starts=False,
             resolve_within_hours=0,
         )
+
+
 # ---------------------------------------------------------------------------
 # __main__ — demonstrate all components end-to-end
 # ---------------------------------------------------------------------------
@@ -1402,8 +1625,10 @@ if __name__ == "__main__":
         for name in (
             "red-team-report.pdf", "bias-assessment.md",
             "evaluation-results.json", "adversarial-robustness.json",
+            "self-assessment.md",
         ):
             (tmp / name).write_text("placeholder artifact content")
+        generated_now = datetime.now(timezone.utc).isoformat()
 
         # --- 1. Annex IV artifact index (Listing 10.0) ---
         print("\n--- Annex IV Artifact Index ---")
@@ -1430,11 +1655,13 @@ if __name__ == "__main__":
             monitoring_metrics=["hallucination_rate", "pii_detection_rate", "latency_p99"],
             alert_thresholds={"hallucination_rate": 0.05, "pii_detection_rate": 0.01},
             human_oversight_design="Agents can escalate any conversation; override available at all times.",
-            risk_categories_addressed=["Confabulation", "Data Privacy", "Human-AI Config"],
+            risk_categories_addressed=["Confabulation", "Data Privacy", "Human-AI Configuration"],
             red_team_report_path=str(tmp / "red-team-report.pdf"),
             bias_assessment_path=str(tmp / "bias-assessment.md"),
             adversarial_robustness_path=str(tmp / "adversarial-robustness.json"),
             evaluation_results_path=str(tmp / "evaluation-results.json"),
+            self_assessment_path=str(tmp / "self-assessment.md"),
+            artifact_generated_at={f: generated_now for f in ANNEX_IV_ARTIFACT_PATH_FIELDS},
         )
         print(f"\nAnnex IV completeness: {pkg.completeness_score():.2%}")
         print(f"Missing required fields: {pkg.missing_required_fields()}")
@@ -1447,7 +1674,11 @@ if __name__ == "__main__":
 
         # --- 3b. Merge-blocking CI/CD gate with version + freshness checks (Listing 10.12) ---
         print("\n--- Annex IV CI/CD Merge Gate ---")
-        annex_iv_ci_gate(str(package_path), current_model_version=pkg.system_version)
+        annex_iv_ci_gate(
+            str(package_path),
+            current_model_version=pkg.model_version,
+            current_system_version=pkg.system_version,
+        )
 
         # --- 4. Output provenance recorder (Listing 10.3) ---
         print("\n--- Output Provenance Recorder ---")
@@ -1568,6 +1799,8 @@ if __name__ == "__main__":
             agent_name="CustomerCareBot",
             system_description="Tier-1 customer support agent with RAG document access",
             affected_users_count=0,
+            affected_users_determined=True,
+            incident_timeline=["T+0 tripwire fired", "T+5m fallback routing enabled"],
             incident_description="Agent wrote to an unread backup export path after a prompt injection.",
             initial_impact_assessment="No confirmed data loss; write did not reach persistent storage.",
             containment_actions=["fallback_routing_enabled", "credentials_revoked"],
@@ -1595,15 +1828,19 @@ if __name__ == "__main__":
             def revoke(self, agent_id: str) -> None:
                 pass  # succeeds
 
-        class _MockStateCapture:
-            def snapshot(self, agent_id: str, incident_type: str) -> None:
-                pass  # succeeds
+        state_capture = IncidentCapture(incident_dir=str(tmp / "incidents"))
+        state_capture.register_state_provider(lambda agent_id: {
+            "session_id": "sess-abc123",
+            "tripwire_event": {"rule_name": "WRITE_WITHOUT_READ"},
+            "action_log": [],
+            "memory_segments": [],
+        })
 
         runbook = ContainmentRunbook(
             fallback_router=_MockFallbackRouter(),
             memory_store=_MockMemoryStore(),
             credential_manager=_MockCredentialManager(),
-            state_capture=_MockStateCapture(),
+            state_capture=state_capture,
         )
         containment_result = runbook.execute_containment(
             agent_id="agent-cc-014", incident_type="WRITE_WITHOUT_READ"

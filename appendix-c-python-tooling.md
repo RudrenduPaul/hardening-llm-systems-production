@@ -237,7 +237,7 @@ print(validated)
 
 ## C.4 PII and content filtering
 
-### C.4.1 Microsoft Presidio
+### C.4.1 Presidio (originally from Microsoft)
 
 ```python
 # Presidio: PII detection and anonymization
@@ -712,7 +712,7 @@ All tool documentation and GitHub repositories referenced in this appendix:
 - pgvector: https://github.com/pgvector/pgvector
 - Guardrails AI: https://github.com/guardrails-ai/guardrails
 - NeMo Guardrails: https://github.com/NVIDIA/NeMo-Guardrails
-- Microsoft Presidio: https://github.com/microsoft/presidio
+- Presidio: https://github.com/data-privacy-stack/presidio
 - LLM Guard: https://github.com/protectai/llm-guard
 - Garak: https://github.com/NVIDIA/garak
 - PyRIT: https://github.com/Azure/PyRIT

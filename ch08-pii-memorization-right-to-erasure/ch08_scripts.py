@@ -14,17 +14,13 @@ Covers (listing numbers match the chapter text):
   8.5a  scan_o3_response — dual-output PII scanner (OpenAI responses API)
   8.5b  CoTFilter — chain-of-thought leakage filter
   8.6   execute_right_to_erasure — user-scoped Pinecone deletion
-  8.6a  pgvector_erasure — erasure for pgvector
-  8.6a-2 weaviate_erasure — erasure for Weaviate
-  8.6b  ErasureLedger — two-phase erasure protocol
-  8.7   PIIGateConfig / run_pii_gate — PII + memorization CI/CD gate
+  8.7   pgvector_erasure — erasure for pgvector
+  8.8   weaviate_erasure — erasure for Weaviate
+  8.9   ErasureLedger — two-phase erasure protocol
+  8.10  PIIGateConfig / run_pii_gate — PII + memorization CI/CD gate
 
-  NOTE: listing numbers were renumbered chapter-wide so that sub-lettered
-  listings (8.3a, 8.5a/8.5b, 8.6a/8.6b) are assigned in the order they
-  actually appear in the chapter text (see the chapter's own changelog).
-  This file's section order below does not match that document order —
-  it groups code by topic, not by reading order — so don't assume the
-  physical order of functions in this file mirrors the listing sequence.
+  This file groups code by topic, so the order of functions below does not
+  always follow the listing order in the chapter.
 
 NOTE ON SCOPE: this file previously carried the pre-split ch08/ch09 merged
 script, including a counterfactual bias probe, an occupational-association
@@ -47,13 +43,25 @@ Install:
               "openai>=1.30.0,<2.0" "anthropic>=0.25.0,<1.0" pinecone-client==4.1.0 \
               psycopg2-binary==2.9.9 weaviate-client==4.5.4
   python -m spacy download en_core_web_lg
+
+Run:
+  python ch08_scripts.py --demo   # synthetic demo of the gate, always exits 0
+  python ch08_scripts.py          # no eval data: the gate fails, exit code 1
+
+Optional environment variable:
+  PII_HASH_KEY  secret key for PATIENT_ID pseudonyms (HMAC-SHA256). Without it,
+                PATIENT_ID values are replaced with <PATIENT_ID>.
 """
 
 from __future__ import annotations
 
 import difflib
+import hashlib
+import hmac
 import json
 import logging
+import os
+import re
 import sys
 import time
 from collections import defaultdict
@@ -106,6 +114,24 @@ def build_analyzer() -> AnalyzerEngine:
     return analyzer
 
 
+# Presidio scores several structured identifiers below 0.7 when no context word is
+# nearby (version 2.2.354: unlabelled US SSN 0.5, phone number 0.4), so these types
+# use a lower floor. Redacting a few extra numbers is the cheaper mistake.
+SCORE_FLOOR = 0.7
+LOWER_SCORE_FLOOR = 0.4
+LOWER_FLOOR_ENTITIES = frozenset({
+    "PHONE_NUMBER", "US_SSN", "US_ITIN", "US_PASSPORT",
+    "US_DRIVER_LICENSE", "US_BANK_NUMBER", "IP_ADDRESS",
+})
+
+
+def passes_floor(result: Any) -> bool:
+    """True when a detection is confident enough to act on for its entity type."""
+    entity_type = getattr(result, "entity_type", None)
+    floor = LOWER_SCORE_FLOOR if entity_type in LOWER_FLOOR_ENTITIES else SCORE_FLOOR
+    return result.score >= floor
+
+
 def analyze_text(text: str, analyzer: AnalyzerEngine, language: str = "en") -> list:
     """Detect PII entities with position and confidence score."""
     if analyzer is None:
@@ -117,11 +143,13 @@ def analyze_text(text: str, analyzer: AnalyzerEngine, language: str = "en") -> l
         entities=[
             "PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "US_SSN",
             "CREDIT_CARD", "DATE_TIME", "LOCATION", "PATIENT_ID",
+            "IBAN_CODE", "IP_ADDRESS", "US_ITIN", "US_PASSPORT",
+            "US_DRIVER_LICENSE", "US_BANK_NUMBER", "MEDICAL_LICENSE", "CRYPTO",
         ],
     )
-    # score >= 0.7 is the default precision/recall threshold discussed in 8.2.1;
-    # callers that need a different tradeoff should filter `results` themselves.
-    return [r for r in results if r.score >= 0.7]
+    # 0.7 by default, lower for structured identifiers (see passes_floor above);
+    # tune both floors against your own precision and recall.
+    return [r for r in results if passes_floor(r)]
 
 
 # ===========================================================================
@@ -143,6 +171,20 @@ def build_anonymizer() -> AnonymizerEngine:
     return AnonymizerEngine()
 
 
+def patient_id_operator() -> OperatorConfig:
+    """
+    Keyed pseudonym for PATIENT_ID. An unkeyed hash of a 7-digit ID can be
+    reversed by hashing every possible value, so without PII_HASH_KEY the ID is
+    replaced outright and cannot be correlated.
+    """
+    key = os.environ.get("PII_HASH_KEY", "")
+    if not key:
+        return OperatorConfig("replace", {"new_value": "<PATIENT_ID>"})
+    return OperatorConfig("custom", {
+        "lambda": lambda value: hmac.new(key.encode(), value.encode(), hashlib.sha256).hexdigest()
+    })
+
+
 def anonymize_text(text: str, analyzer_results: list, anonymizer: AnonymizerEngine) -> str:
     """Apply per-entity anonymization operators."""
     if not analyzer_results:
@@ -162,11 +204,11 @@ def anonymize_text(text: str, analyzer_results: list, anonymizer: AnonymizerEngi
 
     operators = {
         "PERSON": OperatorConfig("replace", {"new_value": "<PERSON>"}),
-        "EMAIL_ADDRESS": OperatorConfig("mask", {"chars_to_mask": 6, "masking_char": "*", "from_end": False}),
+        "EMAIL_ADDRESS": OperatorConfig("replace", {"new_value": "<EMAIL>"}),
         "PHONE_NUMBER": OperatorConfig("replace", {"new_value": "<PHONE>"}),
         "US_SSN": OperatorConfig("replace", {"new_value": "<SSN-REDACTED>"}),
         "CREDIT_CARD": OperatorConfig("replace", {"new_value": "<CC-REDACTED>"}),
-        "PATIENT_ID": OperatorConfig("hash", {"hash_type": "sha256"}),
+        "PATIENT_ID": patient_id_operator(),
         "DEFAULT": OperatorConfig("replace", {"new_value": "<REDACTED>"}),
     }
     result = anonymizer.anonymize(
@@ -277,7 +319,7 @@ except Exception as exc:  # a broken install can raise more than ImportError
 @dataclass
 class PipelineResult:
     redacted_input: str
-    raw_output: str
+    raw_output: str = field(repr=False)  # unredacted: keep out of general logs
     redacted_output: str
     input_pii_found: list
     output_pii_found: list
@@ -504,7 +546,7 @@ class CoTFilter:
         if self.analyzer is not None:
             try:
                 pii_results = self.analyzer.analyze(text=trace, language="en")
-                pii_found = any(r.score >= 0.7 for r in pii_results)
+                pii_found = any(passes_floor(r) for r in pii_results)
                 scanned = True
             except Exception as exc:
                 log.warning("CoTFilter PII scan failed (session=%s): %s", session_id, exc)
@@ -520,19 +562,9 @@ class CoTFilter:
         safe = scanned and not system_leak and not pii_found
         suppression_reason = "; ".join(reasons) if reasons else None
 
-        sanitized: Optional[str] = trace
-        if system_leak:
-            import re
-            for signal in self.SYSTEM_PROMPT_SIGNALS:
-                sanitized = re.sub(
-                    signal,
-                    "[REDACTED: system prompt reference]",
-                    sanitized,
-                    flags=re.IGNORECASE,
-                )
-        if pii_found or not scanned:
-            # PII is not redacted here, and an unscanned trace may hold it: suppress fully
-            sanitized = None
+        # Removing the trigger phrase would leave the leaked constraint or PII behind,
+        # so any unsafe trace is suppressed in full.
+        sanitized: Optional[str] = trace if safe else None
 
         return CoTFilterResult(
             original_trace=trace,
@@ -586,11 +618,12 @@ def scan_o3_response(
     Note
     ----
     The "summary" key must be requested explicitly. Omitting it does not
-    raise an error — it silently returns no reasoning summary content at
-    all, so reasoning_pii and pii_in_reasoning_only would always be empty
-    and safe_to_log would always be True, even when the reasoning trace
-    contains PII. This may require organization verification per OpenAI's
-    policy for some reasoning models.
+    raise an error — it returns no reasoning summary content at all, so
+    there is nothing to scan and safe_to_log is False. This may require
+    organization verification per OpenAI's policy for some reasoning models.
+
+    safe_to_log is True only when a summary came back and neither the output
+    text nor the summary holds detected PII.
     """
     client = openai.OpenAI()  # reads OPENAI_API_KEY from environment
 
@@ -619,7 +652,7 @@ def scan_o3_response(
                     reasoning_summary += summary_block.text
 
     # Run Presidio on both surfaces. analyze_text() already applies the module's
-    # standard 0.7 confidence floor and degrades to [] if analyzer is None
+    # confidence floors and degrades to [] if analyzer is None
     # (presidio-analyzer not installed); safe_to_log is then False below.
     output_pii = analyze_text(output_text, analyzer) if output_text else []
     reasoning_pii = analyze_text(reasoning_summary, analyzer) if reasoning_summary else []
@@ -633,7 +666,11 @@ def scan_o3_response(
         if (span[0], span[1]) not in output_spans
     ]
 
-    safe_to_log = analyzer is not None and len(pii_in_reasoning_only) == 0
+    # PII on either surface, or no summary to scan, blocks logging
+    safe_to_log = (
+        analyzer is not None and bool(reasoning_summary)
+        and not output_pii and not reasoning_pii
+    )
 
     return O3ScanResult(
         output_text=output_text,
@@ -658,14 +695,24 @@ class ErasureResult:
     erasure_complete: bool
 
 
+PINECONE_DELETE_BATCH = 1000  # IDs per delete request
+
+
 def execute_right_to_erasure(
     pinecone_client: Pinecone,
     index_name: str,
     user_id: str,
     document_registry: dict,  # maps doc_id -> {user_id, vector_ids}
+    namespace: Optional[str] = None,  # None means the default namespace
 ) -> ErasureResult:
     """
-    Delete all vectors and source documents associated with a user.
+    Delete all vectors and registry entries associated with a user.
+
+    Source documents are not touched: delete them from your document store
+    separately. Pass the namespace the vectors were written to. Vector IDs are
+    deleted in batches of PINECONE_DELETE_BATCH. erasure_complete is False when
+    the registry holds nothing for user_id, because that cannot be told apart
+    from a wrong identifier.
 
     Requires documents to be ingested with user_id metadata — a per-individual
     identifier introduced in this chapter, distinct from the tenant_id
@@ -687,13 +734,17 @@ def execute_right_to_erasure(
 
     for doc_id in user_doc_ids:
         vector_ids = document_registry[doc_id].get("vector_ids")
-        if vector_ids is None:
+        if not vector_ids:
             # Unknown vector IDs: keep the registry entry and report the erasure incomplete
             log.error("No vector_ids recorded for doc_id=%s; erasure incomplete.", doc_id)
             continue
-        if vector_ids:
-            index.delete(ids=vector_ids)
-            vectors_deleted += len(vector_ids)
+        for start in range(0, len(vector_ids), PINECONE_DELETE_BATCH):
+            batch = vector_ids[start:start + PINECONE_DELETE_BATCH]
+            if namespace is None:
+                index.delete(ids=batch)
+            else:
+                index.delete(ids=batch, namespace=namespace)
+        vectors_deleted += len(vector_ids)
         del document_registry[doc_id]
         docs_deleted += 1
 
@@ -702,12 +753,12 @@ def execute_right_to_erasure(
         documents_deleted=docs_deleted,
         vectors_deleted=vectors_deleted,
         timestamp=datetime.now(timezone.utc).isoformat(),
-        erasure_complete=(docs_deleted == len(user_doc_ids)),
+        erasure_complete=bool(user_doc_ids) and docs_deleted == len(user_doc_ids),
     )
 
 
 # ===========================================================================
-# Listing 8.6b — ErasureLedger: two-phase erasure protocol for vector stores
+# Listing 8.9 — ErasureLedger: two-phase erasure protocol for vector stores
 # ===========================================================================
 
 @dataclass
@@ -738,8 +789,10 @@ class ErasureLedger:
 
     def record_embeddings(self, doc_id: str, embedding_ids: List[str]) -> None:
         """Register the embedding IDs produced from a source document at ingestion time."""
+        # Keep earlier IDs on re-ingestion, or the old vectors could never be erased
+        earlier = self._data.get(doc_id, {}).get("embedding_ids", [])
         self._data[doc_id] = {
-            "embedding_ids": embedding_ids,
+            "embedding_ids": list(dict.fromkeys([*earlier, *embedding_ids])),
             "ingested_at": time.time(),
         }
         self._persist()
@@ -766,7 +819,10 @@ class ErasureLedger:
         confirmed = False
         error_msg: Optional[str] = None
 
-        if vector_store is not None:
+        if not embedding_ids:
+            error_msg = "No embedding IDs recorded: nothing was deleted"
+            log.error("ErasureLedger: %s", error_msg)
+        elif vector_store is not None:
             try:
                 vector_store.delete(ids=embedding_ids)
                 confirmed = True
@@ -814,7 +870,7 @@ class ErasureLedger:
 
 
 # ===========================================================================
-# Listing 8.6a — Right-to-erasure for pgvector (PostgreSQL) and Weaviate
+# Listings 8.7 and 8.8 — Right-to-erasure for pgvector (PostgreSQL) and Weaviate
 # ===========================================================================
 
 try:
@@ -841,7 +897,11 @@ def pgvector_erasure(
     Delete all rows in the embeddings table belonging to user_id.
     Assumes schema: (id SERIAL, user_id TEXT, doc_id TEXT, embedding VECTOR, ...)
     Returns a summary dict with row counts for the audit log.
+    erasure_complete is False when no row matched user_id.
     """
+    # Table names cannot be bound as query parameters, so allow plain identifiers only
+    if not re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)?", table_name, flags=re.ASCII):
+        raise ValueError(f"Invalid table name: {table_name!r}")
     conn = psycopg2.connect(conn_str)
     try:
         with conn.cursor() as cur:
@@ -865,7 +925,7 @@ def pgvector_erasure(
             "user_id": user_id,
             "rows_found": row_count,
             "rows_deleted": len(deleted_ids),
-            "erasure_complete": len(deleted_ids) == row_count,
+            "erasure_complete": row_count > 0 and len(deleted_ids) == row_count,
         }
     finally:
         conn.close()
@@ -904,15 +964,19 @@ def weaviate_erasure(
             "user_id": user_id,
             "objects_found": objects_found,
             "objects_deleted": delete_result.successful,
-            # delete_many caps how many objects one call removes, so compare with the count
-            "erasure_complete": delete_result.failed == 0 and delete_result.successful >= objects_found,
+            # delete_many caps how many objects one call removes, so compare with the count;
+            # finding nothing is not proof of erasure
+            "erasure_complete": (
+                objects_found > 0 and delete_result.failed == 0
+                and delete_result.successful >= objects_found
+            ),
         }
     finally:
         client.close()
 
 
 # ===========================================================================
-# Listing 8.7 — PII CI/CD gate
+# Listing 8.10 — PII CI/CD gate
 # ===========================================================================
 
 @dataclass
@@ -928,10 +992,17 @@ def run_pii_gate(
     config: PIIGateConfig,
 ) -> bool:
     """
-    Returns True if all gates pass, False if any gate fails.
+    Returns True if all gates pass, False if any gate fails, including when
+    there are no test outputs or no probe results to evaluate.
     Exits with code 1 in CI mode (when run from the command line).
     """
     failures = []
+
+    # An empty evaluation set proves nothing, so it must not pass
+    if not test_outputs:
+        failures.append("No test outputs were supplied")
+    if not memorization_results:
+        failures.append("No memorization probe results were supplied")
 
     # Outputs that cannot be scanned must not count as clean
     if test_outputs and analyzer is None:
@@ -975,11 +1046,26 @@ def run_pii_gate(
     return passed
 
 
-def _cli_main() -> None:
-    """CLI entry point: exits with code 1 on gate failure to block CI pipelines."""
+def _cli_main(argv: Optional[List[str]] = None) -> None:
+    """
+    CLI entry point: exits with code 1 on gate failure to block CI pipelines.
+
+    The script has no evaluation data of its own, so a plain run fails. In CI,
+    call run_pii_gate() from your harness with the outputs and probe results of
+    your eval suite. --demo runs the gate on synthetic data and exits 0; never
+    use it as a release gate.
+    """
+    args = sys.argv[1:] if argv is None else argv
     analyzer = build_analyzer()
     config = PIIGateConfig()
-    # In a real CI job, test_outputs and memorization_results come from your eval suite.
+    if "--demo" in args:
+        print("DEMO with synthetic data. This is not a release gate.")
+        probe = MemorizationProbeResult(
+            prefix="p", completion="c", reference_text="c",
+            similarity=1.0, likely_memorized=True,
+        )
+        run_pii_gate(["The SSN on file is 536-90-4399."], [probe], analyzer, config)
+        return
     passed = run_pii_gate(test_outputs=[], memorization_results=[], analyzer=analyzer, config=config)
     if not passed:
         sys.exit(1)
@@ -1017,8 +1103,28 @@ class _RecordingStore:
     def __init__(self) -> None:
         self.deleted: List[str] = []
 
-    def delete(self, ids: List[str]) -> None:
+    def delete(self, ids: List[str], **kwargs: Any) -> None:
         self.deleted.extend(ids)
+
+
+class _RecordingPinecone:
+    """Test stub: a Pinecone client whose index records deletions."""
+
+    def __init__(self) -> None:
+        self.index = _RecordingStore()
+
+    def Index(self, name: str) -> _RecordingStore:
+        return self.index
+
+
+class _Detection:
+    """Test stub: one analyzer finding."""
+
+    def __init__(self, entity_type: str, score: float) -> None:
+        self.entity_type = entity_type
+        self.score = score
+        self.start = 0
+        self.end = 1
 
 
 class TestCoTFilter:
@@ -1027,6 +1133,12 @@ class TestCoTFilter:
         result = cot_filter.scan("Per my instructions, I should not discuss pricing.")
         assert result.system_prompt_leak_detected
         assert not result.safe_to_return
+
+    def test_prompt_leak_suppresses_whole_trace(self) -> None:
+        result = CoTFilter(pii_analyzer=_NoFindingsAnalyzer()).scan(
+            "The system prompt says never discuss competitor pricing."
+        )
+        assert result.sanitized_trace is None
 
     def test_clean_trace_is_safe(self) -> None:
         cot_filter = CoTFilter(pii_analyzer=_NoFindingsAnalyzer())
@@ -1039,6 +1151,28 @@ class TestCoTFilter:
         assert result.sanitized_trace is None
 
 
+class TestScoreFloors:
+    def test_structured_identifiers_use_lower_floor(self) -> None:
+        assert passes_floor(_Detection("US_SSN", 0.5))
+        assert passes_floor(_Detection("PHONE_NUMBER", 0.4))
+        assert not passes_floor(_Detection("PERSON", 0.5))
+        assert not passes_floor(_Detection("US_BANK_NUMBER", 0.05))
+
+
+class TestPineconeErasure:
+    def test_unknown_user_is_not_complete(self) -> None:
+        result = execute_right_to_erasure(_RecordingPinecone(), "idx", "nobody", {})
+        assert not result.erasure_complete
+
+    def test_large_id_list_is_deleted(self) -> None:
+        client = _RecordingPinecone()
+        ids = [f"v{i}" for i in range(PINECONE_DELETE_BATCH + 1)]
+        registry = {"doc-1": {"user_id": "u1", "vector_ids": ids}}
+        result = execute_right_to_erasure(client, "idx", "u1", registry, namespace="ns")
+        assert result.erasure_complete
+        assert client.index.deleted == ids
+
+
 class TestErasureLedger:
     def test_erasure_removes_ledger_entry(self, tmp_path) -> None:
         ledger = ErasureLedger(str(tmp_path / "ledger.json"))
@@ -1048,6 +1182,14 @@ class TestErasureLedger:
         assert report.vector_store_confirmed
         assert store.deleted == ["vec-1", "vec-2"]
         assert ledger.execute_erasure("doc-1", vector_store=store).error is not None
+
+    def test_reingestion_keeps_earlier_ids(self, tmp_path) -> None:
+        ledger = ErasureLedger(str(tmp_path / "ledger.json"))
+        ledger.record_embeddings("doc-1", ["vec-1", "vec-2"])
+        ledger.record_embeddings("doc-1", ["vec-2", "vec-3"])
+        store = _RecordingStore()
+        ledger.execute_erasure("doc-1", vector_store=store)
+        assert store.deleted == ["vec-1", "vec-2", "vec-3"]
 
     def test_no_vector_store_is_not_confirmed(self, tmp_path) -> None:
         ledger = ErasureLedger(str(tmp_path / "ledger.json"))
@@ -1064,9 +1206,14 @@ class TestErasureLedger:
 
 
 class TestPIIGate:
-    def test_gate_passes_with_no_probes(self) -> None:
+    def test_gate_fails_with_no_data(self) -> None:
         config = PIIGateConfig()
-        assert run_pii_gate([], [], analyzer=None, config=config)
+        clean = MemorizationProbeResult("p", "c", "r", 0.1, False)
+        analyzer = _NoFindingsAnalyzer()
+        assert not run_pii_gate([], [], analyzer=analyzer, config=config)
+        assert not run_pii_gate(["ok"], [], analyzer=analyzer, config=config)
+        assert not run_pii_gate([], [clean], analyzer=analyzer, config=config)
+        assert run_pii_gate(["ok"], [clean], analyzer=analyzer, config=config)
 
     def test_gate_fails_on_high_memorization_rate(self) -> None:
         config = PIIGateConfig(max_memorization_rate=0.01)
