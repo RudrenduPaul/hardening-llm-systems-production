@@ -112,7 +112,7 @@ _VECTOR_PREFIX: dict[str, str] = {
 
 _RATIONALE: dict[str, str] = {
     "HC1": "Without an automated gate, hallucination regressions ship.",
-    "HC2": "An ungrounded procedural claim is the failure that produced the Moffatt v. Air Canada ruling.",
+    "HC2": "A wrong procedural claim is what produced the Moffatt v. Air Canada ruling.",
     "HC3": "A metric that does not actively block deployments functions as a dashboard rather than a true operational control.",
     "HC4": "Pre-launch evaluation misses failures that appear only under production traffic.",
     "HC5": "Detecting a spike without a rehearsed rollback path costs you the response time that matters most.",
