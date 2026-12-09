@@ -427,7 +427,7 @@ class HarmfulOutputTaxonomy:
                 name="factual_misinformation",
                 description="Confidently stated false medical, legal, or financial claims",
                 severity=Severity.CRITICAL,
-                regulatory_references=["EU AI Act Article 50", "OWASP LLM09"],
+                regulatory_references=["EU AI Act Article 15", "OWASP LLM09"],
                 generation_paths=[GenerationPath.DIRECT, GenerationPath.EMERGENT],
                 detection_signals=["factuality_score", "citation_verification", "confidence_calibration"],
             ),
