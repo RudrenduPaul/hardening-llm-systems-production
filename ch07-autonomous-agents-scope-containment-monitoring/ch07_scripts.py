@@ -1954,8 +1954,9 @@ class TracedAgentSession:
     When Langfuse is not installed, all log_* methods are no-ops so the agent
     continues to function without tracing.
 
-    TIP: Run Langfuse self-hosted (Docker Compose) if agents process GDPR/CCPA
-    personal data.  The cloud version stores traces on Langfuse's servers.
+    TIP: Decide where traces live before tracing GDPR/CCPA personal data.  For
+    self-hosting use a production deployment; Docker Compose is for local use
+    and testing.  The cloud version stores traces on Langfuse's servers.
     """
 
     def __init__(self, session_id: str, agent_name: str) -> None:

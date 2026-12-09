@@ -719,8 +719,8 @@ def execute_right_to_erasure(
     metadata tag chapter 5 uses for cross-tenant isolation between customer
     organizations. tenant_id scopes queries to the right organization;
     user_id scopes erasure to the right data subject within that
-    organization, which GDPR Article 17 requires and tenant_id alone
-    cannot provide.
+    organization, which is how this design serves a GDPR Article 17 request;
+    tenant_id alone cannot.
     """
     index = pinecone_client.Index(index_name)
     vectors_deleted = 0
@@ -767,8 +767,8 @@ class ErasureReport:
     Audit record for a single right-to-erasure operation.
 
     Store this record in an append-only erasure log alongside the ledger file.
-    It is the Article 5(2) accountability artifact required by GDPR and the
-    equivalent record required by CCPA.
+    Keep it as accountability evidence (GDPR Articles 5(2) and 24).  Neither
+    law names this particular record.
     """
     doc_id: str
     embedding_ids_deleted: List[str]

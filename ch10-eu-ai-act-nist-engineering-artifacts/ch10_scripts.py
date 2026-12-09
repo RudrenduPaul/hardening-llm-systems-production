@@ -1047,7 +1047,7 @@ class IncidentEscalation:
     Models a serious incident escalation pipeline with Article 73 SLA enforcement.
 
     The detection_time is set at instantiation and never changes: it marks
-    the moment the monitoring system fired the alert.  Every SLA deadline is
+    the earliest signal of the incident.  Every SLA deadline is
     computed relative to that timestamp.
     """
     incident_id: str
