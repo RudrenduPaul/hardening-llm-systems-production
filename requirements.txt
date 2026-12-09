@@ -45,6 +45,8 @@ anthropic>=0.77.0,<1.0
 # Vector Stores
 # ============================================================
 pinecone-client==4.1.0
+# Chapter 11 RAG builder: llama-index-vector-stores-pinecone==0.10.0 installs the pinecone package (7.0+, Python 3.11+),
+# which ships the same module as pinecone-client and cannot share an environment with it. Install it separately.
 weaviate-client==4.23.0
 qdrant-client==1.9.0
 SQLAlchemy==2.0.28

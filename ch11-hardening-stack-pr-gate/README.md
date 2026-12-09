@@ -38,9 +38,11 @@ pip install nemoguardrails==0.12.0 guardrails-ai==0.6.8 litellm==1.72.6 \
             langfuse==2.28.0 deepeval==0.21.71 garak==0.11.0 \
             presidio-analyzer==2.2.354 presidio-anonymizer==2.2.354 \
             langchain==0.3.27 langchain-openai==0.2.0 \
-            llama-index==0.14.24 pinecone-client==4.1.0 llama-index-vector-stores-pinecone \
+            llama-index==0.14.24 \
             langgraph==0.2.22 "fastapi>=0.110.0"
 ```
+
+The RAG builder (`build_hardened_rag_app()`) also needs `llama-index-vector-stores-pinecone==0.10.0`. That plugin installs the `pinecone` package (version 7 or later, Python 3.11+), which ships the same `pinecone` module as `pinecone-client==4.1.0` from the book's shared `requirements.txt`, so install it in its own environment and leave `pinecone-client` out of that one.
 
 > **No API key required for the demo**: `python3 ch11_scripts.py` runs end-to-end against stub/synthetic data when an optional dependency (deepeval, Garak, Presidio, and so on) isn't installed. The demo opts into stubs with `CIHardeningOrchestrator(allow_stubs=True)`; the default is `False`, so keep it that way in CI. With deepeval installed and no `OPENAI_API_KEY`, the demo gate reports `hallucination_ci_pipeline` as FAIL; the demo itself still exits 0. Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `LANGFUSE_*` keys for live execution against a production model and Langfuse project.
 

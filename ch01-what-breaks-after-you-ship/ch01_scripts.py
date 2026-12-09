@@ -1108,11 +1108,13 @@ def classify_incident(incident_text: str) -> PropertyClassification:
 
 _CASE_STUDY_INCIDENTS: dict[str, str] = {
     "Case A: Moffatt v. Air Canada": (
-        "The airline's chatbot hallucinated a bereavement fare policy that did "
-        "not exist, confabulating a wrong procedure for a post-travel discount "
-        "claim. The customer acted on this false information and paid full "
-        "price, then was denied the discount. This wrong claim was never "
-        "covered in tests and the wrong policy reached the customer directly."
+        "The airline's chatbot gave a customer a wrong bereavement fare "
+        "procedure: it said a post-travel discount could be claimed after "
+        "purchase, which contradicted the airline's own policy page. The "
+        "decision does not say how the chatbot was built. The customer acted "
+        "on this false information and paid full price, then was denied the "
+        "discount. This wrong claim was never covered in tests and the wrong "
+        "policy reached the customer directly."
     ),
     "Case B: Microsoft Copilot EchoLeak": (
         "Indirect injection reached Microsoft 365 Copilot through an "

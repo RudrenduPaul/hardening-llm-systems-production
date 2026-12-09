@@ -2156,8 +2156,9 @@ async def handle_message(user_message: str) -> str:
 
 REFERENCE_STACK_RAG_LLAMAINDEX = """\
 # Reference stack: RAG with LlamaIndex + Pinecone + Guardrails AI
-# Requires: llama-index==0.14.24, llama-index-vector-stores-pinecone,
-#           pinecone-client==4.1.0, guardrails-ai==0.6.8
+# Requires: llama-index==0.14.24, llama-index-vector-stores-pinecone==0.10.0
+#           (installs pinecone>=7; separate environment from pinecone-client),
+#           guardrails-ai==0.6.8
 
 import os
 
@@ -2307,8 +2308,10 @@ def build_hardened_rag_app(
     numeric `created_at`, are removed before synthesis (the source-freshness check
     described after Listing 11.9).
 
-    Requires: llama-index==0.14.24, llama-index-vector-stores-pinecone,
-    pinecone-client==4.1.0, guardrails-ai==0.6.8
+    Requires: llama-index==0.14.24, llama-index-vector-stores-pinecone==0.10.0
+    (which installs the pinecone package, version 7 or later, and needs Python
+    3.11+), guardrails-ai==0.6.8. Use a separate environment from the book's
+    requirements.txt, which pins pinecone-client==4.1.0 for chapter 5.
     """
 
     class HardenedRAGApp:
@@ -2370,7 +2373,8 @@ def build_hardened_rag_app(
             if self.query_engine is None:
                 raise RuntimeError(
                     "RAG dependencies are not installed. Install llama-index==0.14.24, "
-                    "llama-index-vector-stores-pinecone, pinecone-client==4.1.0."
+                    "llama-index-vector-stores-pinecone==0.10.0 (it installs pinecone>=7, so use a "
+                    "separate environment from pinecone-client==4.1.0)."
                 )
             response = self.query_engine.query(user_query)
             retrieved = getattr(response, "source_nodes", []) or []
