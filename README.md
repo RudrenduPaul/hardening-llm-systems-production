@@ -21,9 +21,8 @@
 
 **Stop hallucinations, block prompt injection, lock down retrieval, contain agents, and produce EU AI Act evidence.** Every chapter ships a runnable notebook and script you can adapt to your own stack, and most run fully offline without API keys.
 
-| | |
-|---|---|
 | **Book** | *Hardening LLM Systems in Production: An Engineer's Playbook for Hallucinations, Prompt Injection, RAG Security, Agent Containment, and EU AI Act Compliance* |
+|---|---|
 | **Author** | Rudrendu Paul · [ORCID](https://orcid.org/0009-0008-0141-4690) · [LinkedIn](https://www.linkedin.com/in/rudrendupaul/) |
 | **Co‑author** | Sourav Nandy · [LinkedIn](https://www.linkedin.com/in/souravnandy/) · [GitHub](https://github.com/Sourav-Nandy-ai) |
 | **Publisher** | Manning Publications (forthcoming) |
