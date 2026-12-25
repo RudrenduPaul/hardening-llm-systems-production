@@ -4,10 +4,10 @@
 
 ### Your LLM app works in the demo. This is the code that keeps it standing in production.
 
-[![Manning Publications](https://img.shields.io/badge/MANNING-PUBLICATIONS-D50000?style=for-the-badge)](https://www.manning.com)
-[![Companion Code](https://img.shields.io/badge/COMPANION%20CODE-11%20CHAPTERS-7C3AED?style=for-the-badge&logo=jupyter&logoColor=white)](#table-of-contents)
-[![Python 3.10 and 3.11](https://img.shields.io/badge/PYTHON-3.10%20%7C%203.11-0A66FF?style=for-the-badge&logo=python&logoColor=white)](requirements.txt)
-[![License: MIT](https://img.shields.io/badge/LICENSE-MIT-00B37E?style=for-the-badge)](LICENSE)
+[![Manning Publications](https://img.shields.io/badge/MANNING%20PUBLICATIONS-D50000?style=for-the-badge)](https://www.manning.com)
+[![Companion Code](https://img.shields.io/badge/COMPANION%20CODE-11%20CHAPTERS-7C3AED?style=for-the-badge&labelColor=4C1D95&logo=jupyter&logoColor=white)](#table-of-contents)
+[![Python 3.10 and 3.11](https://img.shields.io/badge/PYTHON-3.10%20%7C%203.11-0A66FF?style=for-the-badge&labelColor=0B3D91&logo=python&logoColor=white)](requirements.txt)
+[![License: MIT](https://img.shields.io/badge/LICENSE-MIT-00B37E?style=for-the-badge&labelColor=065F46)](LICENSE)
 
 [![Hallucinations](https://img.shields.io/badge/Hallucinations-E6007A?style=flat-square)](ch02-detecting-hallucinations/)
 [![Prompt Injection](https://img.shields.io/badge/Prompt%20Injection-FF5A1F?style=flat-square)](ch04-prompt-injection-defense/)
