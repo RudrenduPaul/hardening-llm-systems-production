@@ -50,7 +50,7 @@ class TenantQueryResult:
 class TenantScopedPineconeClient:
     """
     Wraps Pinecone queries to enforce strict per-tenant namespace isolation.
-    Every query is automatically pinned to the tenant's namespace and results
+    Every query is pinned to the tenant's namespace, and results
     are post-filtered to guarantee no cross-tenant leakage.
 
     Requires: pip install pinecone-client==4.1.0
@@ -332,8 +332,9 @@ class EmbeddingAnomalyDetector:
     Uses Tukey's fence (IQR-based) on the L2 norm of query embeddings to
     flag statistical outliers that may indicate adversarial inputs.
 
-    Calibrate by calling .fit() on a representative corpus of benign queries.
-    Until then, detect() flags every embedding (fail closed).
+    Calibrate by calling .fit() on a representative corpus of benign queries,
+    then call .detect() per incoming embedding. Until fit() has run,
+    detect() flags every embedding (fail closed).
     """
 
     def __init__(self, k_fence: float = 3.0, window: int = 1000) -> None:
@@ -363,6 +364,7 @@ class EmbeddingAnomalyDetector:
         self._fence_upper = self._q3 + self.k_fence * iqr
 
     def detect(self, embedding: list[float]) -> AnomalyDetectionResult:
+        """Score one embedding against the calibrated Tukey fence."""
         norm = float(np.linalg.norm(embedding))
         if not math.isfinite(norm):
             # NaN compares False against any fence and would corrupt the window
@@ -773,9 +775,9 @@ class CUSUMRetrievalMonitor:
     """
     CUSUM-based monitor for retrieval behavior anomalies (listing 5.7).
 
-    Monitors the fraction of cross-category retrievals per session and
-    raises an alert when the cumulative deviation exceeds the decision
-    threshold. Complements CUSUMRetrievalAnomalyDetector above, which
+    Monitors the fraction of cross-category retrievals per session.
+    Raises an alert when the cumulative deviation exceeds the decision threshold.
+ Complements CUSUMRetrievalAnomalyDetector above, which
     monitors raw similarity scores rather than a per-session
     cross-category rate.
 

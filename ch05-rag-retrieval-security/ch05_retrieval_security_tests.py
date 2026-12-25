@@ -127,9 +127,8 @@ def test_namespace_differs_across_tenants():
 
 
 class StubTenantIndex:
-    """Fakes the Pinecone SDK index object. Returns matches from multiple
-    tenants to simulate a namespace mis-route or a mislabeled document
-    landing in the wrong namespace at ingestion (section 5.3.1)."""
+    """Fakes the Pinecone SDK index object with matches from two tenants,
+    simulating a namespace mis-route (section 5.3.1)."""
 
     def __init__(self, matches):
         self._matches = matches
@@ -139,15 +138,14 @@ class StubTenantIndex:
 
 
 def test_tenant_scoped_client_strips_cross_tenant_leakage(monkeypatch):
-    """Cross-tenant query test (OWASP LLM08, section 5.9.1): a namespace
-    mis-route that returns another tenant's documents must be caught by
-    TenantScopedPineconeClient's post-filter, not passed through unfiltered."""
+    """Cross-tenant query test: assert zero tenant-b documents survive
+    the post-filter, covering the primary LLM08 risk."""
     client = TenantScopedPineconeClient(api_key='test-key', index_name='test-index')
-    leaked_matches = [
+    leaked = [
         {'metadata': {'tenant_id': 'tenant-a', 'content': 'Alpha invoice #INV-001'}},
         {'metadata': {'tenant_id': 'tenant-b', 'content': 'Beta invoice #INV-100'}},
     ]
-    monkeypatch.setattr(client, '_get_index', lambda: StubTenantIndex(leaked_matches))
+    monkeypatch.setattr(client, '_get_index', lambda: StubTenantIndex(leaked))
 
     result = client.query(tenant_id='tenant-a', query_vector=[0.1] * 8, top_k=5)
 
