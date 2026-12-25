@@ -104,6 +104,9 @@ scikit-learn>=1.5.0,<2.0
 numpy>=1.26.4,<2.0
 textblob>=0.18.0,<1.0
 sentence-transformers==2.6.0
+# torch comes in through sentence-transformers and llm-guard. With torch 2.16, transformers 4.57
+# cannot import DebertaV2ForSequenceClassification (chapter 4 detector)
+torch<2.16
 matplotlib>=3.9.0,<4.0
 tiktoken==0.7.0
 
