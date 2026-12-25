@@ -1,0 +1,29 @@
+# Copy to .github/workflows/ in your own repository.
+name: LLM Red-Team Gate
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["prompts/**", "config/llm/**"]
+
+jobs:
+  red-team-gate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ch06-red-teaming
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -r requirements.txt
+      - run: npm install -g promptfoo
+      - name: Run the red-team gate (fail-closed)
+        env:
+          TARGET_MODEL: ${{ vars.TARGET_MODEL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python ch06_ci_gate.py
