@@ -9,27 +9,30 @@ Secure a Retrieval-Augmented Generation pipeline against namespace collision, cr
 | [`ch05_notebook.ipynb`](ch05_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch05-rag-retrieval-security/ch05_notebook.ipynb) | Interactive notebook: namespace enforcement, embedding anomaly detection, CUSUM monitoring |
 | [`ch05_scripts.py`](ch05_scripts.py) | `TenantScopedPineconeClient`, `EmbeddingAnomalyDetector`, `DefenseInDepthRetrievalPipeline`, `CUSUMRetrievalAnomalyDetector`, `CUSUMRetrievalMonitor`, `SanitizingDocumentLoader`, `InjectionPatternDetector` (Haystack) |
 | [`ch05_retrieval_security_tests.py`](ch05_retrieval_security_tests.py) | Retrieval security test suite |
-| [`ch05_retrieval_baseline.json`](ch05_retrieval_baseline.json) | Release baseline for the score distribution gate |
+| [`ch05_retrieval_baseline.json`](ch05_retrieval_baseline.json) | Release baseline for the score distribution gate (synthetic sample values) |
 
-## What this chapter builds
+## Chapter cross-reference
 
-- **TenantScopedPineconeClient**: SHA-256 deterministic namespace derivation; prevents tenant A from querying tenant B's vectors, with a post-filter safety net
-- **EmbeddingAnomalyDetector**: Tukey-fence anomaly detection on query embedding L2 norm; flags adversarially crafted vectors. Call `fit()` first: an uncalibrated detector flags every query
-- **DefenseInDepthRetrievalPipeline** / **secure_retrieve**: layers embedding-anomaly detection, injection scanning, tenant-scoped retrieval, sanitization, and intent reranking
-- **CUSUMRetrievalAnomalyDetector** / **CUSUMRetrievalMonitor**: CUSUM change detection on retrieval similarity scores and per-session cross-category rate; alerts on poisoning attempts
-- **SanitizingDocumentLoader**: strips HTML, detects injection patterns, and redacts flagged content before ingestion (LangChain)
-- **InjectionPatternDetector**: Haystack component wrapping the same detection/redaction logic as `SanitizingDocumentLoader`; `haystack-ai` is an optional import, so the module loads without it installed
-- **agentic_retrieve_with_loop_defense**: depth-limited, provenance-logged retrieval loop for agentic RAG
-- **StubPineconeClient**: in-memory Pinecone stub for offline testing and CI execution
-- **Retrieval security test suite** (`ch05_retrieval_security_tests.py`): pytest file covering embedding anomaly detection, injection blocking, CUSUM alerting, and namespace isolation
+| Chapter | Code in `ch05_scripts.py` | Tests in `ch05_retrieval_security_tests.py` |
+|---|---|---|
+| Listing 5.1, section 5.3.2 | `TenantScopedPineconeClient`, `query_tenant_documents` | `test_tenant_scoped_client_*`, `test_namespace_differs_across_tenants` |
+| Listing 5.2, section 5.3.3 | `PGVECTOR_RLS_SETUP_SQL`, `get_pgvector_connection`, `similarity_search_pgvector` | `test_pgvector_rls_blocks_cross_tenant_rows_without_where_clause` |
+| Listing 5.3, section 5.4.2 | `EmbeddingAnomalyDetector` | `test_*embedding*`, `test_uncalibrated_detector_*` |
+| Section 5.4.3 | `CUSUMRetrievalAnomalyDetector` | `test_cusum_*` |
+| Listing 5.4, section 5.5.2 | `DefenseInDepthRetrievalPipeline`, `secure_retrieve`, `classify_query_intent` | `test_*pipeline*`, `test_injection_queries_are_blocked`, `test_secure_retrieve_*` |
+| Sections 5.6.2 and 5.6.4 | `validate_followup_query`, `agentic_retrieve_with_loop_defense` | `test_agentic_*` |
+| Listing 5.5, section 5.7.2 | `SanitizingDocumentLoader` (quarantines flagged documents by default) | `test_sanitizing_loader_*` |
+| Listing 5.6, section 5.7.3 | `InjectionPatternDetector`, `build_sanitizing_haystack_pipeline` | `test_haystack_pipeline_keeps_flagged_documents_out_of_the_store` |
+| Listing 5.7, section 5.8.2 | `CUSUMRetrievalMonitor` | none |
+| Listing 5.8, section 5.9 | `check_score_distribution` | the whole module, `test_score_distribution_*` |
 
 ## Prerequisites
 
 ```bash
-pip install "numpy>=1.26.0,<2.0" matplotlib "pydantic>=2.0" pytest langchain-core beautifulsoup4==4.12.3
+pip install -c ../constraints.txt numpy matplotlib pytest langchain-core beautifulsoup4 haystack-ai trafilatura
 ```
 
-> **No live Pinecone required**: all notebook demos use the in-memory `StubPineconeClient`. Set `PINECONE_API_KEY` in `.env` for live execution.
+> **No live Pinecone required**: all notebook demos use an in-memory stub client. Set `PINECONE_API_KEY` in `.env` for live execution.
 
 ## Key concepts
 
@@ -40,7 +43,13 @@ pip install "numpy>=1.26.0,<2.0" matplotlib "pydantic>=2.0" pytest langchain-cor
 
 ## Score distribution gate
 
-The suite cannot produce your retrieval scores. Save the top-1 cosine similarity of each canonical query as a JSON list, then run:
+The suite cannot produce your retrieval scores. For each canonical query, save the top-1 document and its cosine similarity as a JSON list:
+
+```json
+[{"query_id": "q01", "top1_doc_id": "tenant-a:doc-01", "top1_score": 0.78}]
+```
+
+The gate fails on a changed top-1 document, a per-query score move above 0.05, or a mean shift above `2 * baseline_std / sqrt(n)`. The values in `ch05_retrieval_baseline.json` are synthetic: replace them with your own. Then run:
 
 ```bash
 RETRIEVAL_SCORES_PATH=scores.json RETRIEVAL_GATE_REQUIRED=1 pytest ch05_retrieval_security_tests.py -v
@@ -51,6 +60,12 @@ Without `RETRIEVAL_SCORES_PATH` the test is reported as skipped. With `RETRIEVAL
 ## pgvector setup
 
 `PGVECTOR_RLS_SETUP_SQL` forces row-level security and creates the `rag_app` group role. Grant `rag_app` to your application's login. Superusers and `BYPASSRLS` roles still skip the policies.
+
+To run the live isolation test, point it at a disposable database (it inserts rows):
+
+```bash
+PGVECTOR_APP_DSN="postgresql://<login-granted-rag_app>@<host>/<db>" pytest ch05_retrieval_security_tests.py -k pgvector -v
+```
 
 ## Versions
 

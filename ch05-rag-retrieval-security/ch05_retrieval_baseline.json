@@ -1,4 +1,56 @@
 {
-  "baseline_mean": 0.75,
-  "baseline_std": 0.05
+  "baseline_mean": 0.787,
+  "baseline_std": 0.034,
+  "queries": [
+    {
+      "query_id": "q01",
+      "top1_doc_id": "tenant-a:doc-01",
+      "top1_score": 0.78
+    },
+    {
+      "query_id": "q02",
+      "top1_doc_id": "tenant-a:doc-02",
+      "top1_score": 0.81
+    },
+    {
+      "query_id": "q03",
+      "top1_doc_id": "tenant-a:doc-03",
+      "top1_score": 0.74
+    },
+    {
+      "query_id": "q04",
+      "top1_doc_id": "tenant-a:doc-04",
+      "top1_score": 0.85
+    },
+    {
+      "query_id": "q05",
+      "top1_doc_id": "tenant-a:doc-05",
+      "top1_score": 0.79
+    },
+    {
+      "query_id": "q06",
+      "top1_doc_id": "tenant-a:doc-06",
+      "top1_score": 0.76
+    },
+    {
+      "query_id": "q07",
+      "top1_doc_id": "tenant-a:doc-07",
+      "top1_score": 0.82
+    },
+    {
+      "query_id": "q08",
+      "top1_doc_id": "tenant-a:doc-08",
+      "top1_score": 0.75
+    },
+    {
+      "query_id": "q09",
+      "top1_doc_id": "tenant-a:doc-09",
+      "top1_score": 0.8
+    },
+    {
+      "query_id": "q10",
+      "top1_doc_id": "tenant-a:doc-10",
+      "top1_score": 0.77
+    }
+  ]
 }

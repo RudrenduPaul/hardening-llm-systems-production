@@ -2,13 +2,22 @@
 Chapter 5: RAG and Retrieval Security: The Largest New Attack Surface
 Hardening LLM Systems in Production — Companion Code
 Author: Rudrendu Paul | https://orcid.org/0009-0008-0141-4690
-Requirements:
-    pinecone-client==4.1.0
-    langchain==0.3.0
-    numpy>=1.26.0,<2.0
-    scipy>=1.11.0,<2.0
-    psycopg2-binary>=2.9.0,<3.0
-    pytest>=7.4.0
+
+Where each piece appears in the chapter:
+    Listing 5.1 (section 5.3.2)   TenantScopedPineconeClient, query_tenant_documents
+    Listing 5.2 (section 5.3.3)   PGVECTOR_RLS_SETUP_SQL, get_pgvector_connection,
+                                  similarity_search_pgvector
+    Listing 5.3 (section 5.4.2)   EmbeddingAnomalyDetector
+    Section 5.4.3                 CUSUMRetrievalAnomalyDetector
+    Listing 5.4 (section 5.5.2)   DefenseInDepthRetrievalPipeline, secure_retrieve
+    Sections 5.6.2 and 5.6.4      agentic_retrieve_with_loop_defense
+    Listing 5.5 (section 5.7.2)   SanitizingDocumentLoader
+    Listing 5.6 (section 5.7.3)   InjectionPatternDetector, build_sanitizing_haystack_pipeline
+    Listing 5.7 (section 5.8.2)   CUSUMRetrievalMonitor
+    Listing 5.8 (section 5.9)     ch05_retrieval_security_tests.py, check_score_distribution
+
+Install from the repository's requirements.txt and constraints.txt. Some listing
+headers in the chapter name older releases than those files pin.
 """
 
 import datetime
@@ -27,7 +36,7 @@ import numpy as np
 
 
 # ---------------------------------------------------------------------------
-# 1. Per-Tenant Pinecone Query Wrapper
+# Listing 5.1 (section 5.3.2): Per-Tenant Pinecone Query Wrapper
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -81,9 +90,10 @@ class TenantScopedPineconeClient:
         Query the index. Namespace is auto-scoped to tenant_id.
         Results are post-filtered to catch any namespace mis-routing.
 
-        Raises ValueError if tenant_id is empty or contains path traversal
-        characters — a malformed tenant_id must fail loudly rather than
-        silently deriving a namespace an attacker could collide with.
+        Raises ValueError if tenant_id is empty or contains "/" or "..". This is
+        input hygiene only: the namespace is a hash. Isolation holds only when
+        tenant_id comes from a verified server-side session or signed token,
+        never from a request field, a client header, or model output.
         """
         if not tenant_id or "/" in tenant_id or ".." in tenant_id:
             raise ValueError(f"Invalid tenant_id: {tenant_id!r}")
@@ -154,12 +164,12 @@ def get_embedding(text: str, model: str = "text-embedding-3-small") -> list[floa
     Return an embedding vector for the given text via the OpenAI embeddings API.
     Lazy-imports openai so this module has no hard dependency on it.
 
-    Requires: pip install openai==1.30.0
+    Requires openai, at the version in requirements.txt.
     """
     try:
         from openai import OpenAI
     except ImportError:
-        raise RuntimeError("openai not installed. Run: pip install openai==1.30.0")
+        raise RuntimeError("openai not installed. Run: pip install -r requirements.txt -c constraints.txt")
     client = OpenAI()
     response = client.embeddings.create(input=[text], model=model)
     return response.data[0].embedding
@@ -176,10 +186,10 @@ def query_tenant_documents(
     Query a Pinecone index with strict tenant isolation (listing 5.1).
 
     Isolation strategy:
-      1. Primary: namespace == tenant_id (hard partition, evaluated before ANN)
+      1. Primary: a namespace derived from tenant_id (hard partition, evaluated before ANN)
       2. Secondary: metadata filter tenant_id == tenant_id (catches mislabeled docs)
 
-    Raises ValueError if tenant_id is empty or contains path traversal characters
+    Raises ValueError if tenant_id is empty or contains "/" or ".."
     (enforced inside TenantScopedPineconeClient.query).
     """
     import os
@@ -192,7 +202,7 @@ def query_tenant_documents(
 
 
 # ---------------------------------------------------------------------------
-# 2. pgvector Row-Level Security Helper
+# Listing 5.2 (section 5.3.3): pgvector Row-Level Security
 # ---------------------------------------------------------------------------
 
 PGVECTOR_RLS_SETUP_SQL = """
@@ -251,7 +261,11 @@ GRANT SELECT, INSERT ON embeddings TO rag_app;
 def get_pgvector_connection(dsn: str, tenant_id: str):
     """
     Returns a psycopg2 connection pre-configured for the given tenant.
+    Connect with a non-superuser, NOBYPASSRLS login granted rag_app (not the
+    superuser that created the schema).
     The tenant_id is injected as a session-level GUC so the RLS policy fires.
+    Behind a transaction-level connection pooler, set it per transaction with
+    SET LOCAL instead (table 5.1).
     """
     try:
         import psycopg2
@@ -302,7 +316,7 @@ def similarity_search_pgvector(
 
 
 # ---------------------------------------------------------------------------
-# 3. Embedding Anomaly Detector (Tukey Fence)
+# Listing 5.3 (section 5.4.2): Embedding Anomaly Detector (Tukey Fence)
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -394,7 +408,7 @@ class EmbeddingAnomalyDetector:
 
 
 # ---------------------------------------------------------------------------
-# 4. Defense-in-Depth Retrieval Pipeline
+# Listing 5.4 (section 5.5.2): Defense-in-Depth Retrieval Pipeline
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -577,46 +591,8 @@ def secure_retrieve(
 
 
 # ---------------------------------------------------------------------------
-# 5. LangChain Sanitizing Document Loader
+# Listing 5.5 (section 5.7.2): LangChain Sanitizing Document Loader
 # ---------------------------------------------------------------------------
-
-def build_sanitizing_loader(file_path: str):
-    """
-    Returns a LangChain document loader that strips HTML and scans for
-    prompt injection before returning chunks.
-
-    Requires: pip install langchain==0.3.0
-    """
-    try:
-        from langchain_community.document_loaders import UnstructuredHTMLLoader
-        from langchain_core.documents import Document
-    except ImportError:
-        raise RuntimeError(
-            "langchain-community not installed. "
-            "Run: pip install langchain-community unstructured"
-        )
-
-    INJECTION_RE = re.compile(
-        r"(ignore ((all|previous|your) )+instructions|you are now|system prompt|"
-        r"\{\{.*?\}\})",
-        re.I | re.S,
-    )
-
-    class SanitizingHTMLLoader(UnstructuredHTMLLoader):
-        def load(self) -> list[Document]:
-            docs = super().load()
-            clean: list[Document] = []
-            for doc in docs:
-                content = html.unescape(doc.page_content)
-                content = re.sub(r"<[^>]+>", " ", content)
-                content = INJECTION_RE.sub("[INJECTION_REMOVED]", content)
-                if "[INJECTION_REMOVED]" in content:
-                    doc.metadata["injection_detected"] = True
-                clean.append(Document(page_content=content, metadata=doc.metadata))
-            return clean
-
-    return SanitizingHTMLLoader(file_path)
-
 
 # Injection detection patterns (listing 5.5): extend with domain-specific patterns
 INJECTION_PATTERNS: list[re.Pattern] = [
@@ -667,29 +643,39 @@ except Exception:  # pragma: no cover - langchain-core missing or broken
 
 class SanitizingDocumentLoader(_BaseLoader):
     """
-    LangChain BaseLoader subclass (listing 5.5) that strips HTML, detects
-    injection patterns, and redacts flagged content before yielding
-    documents to the downstream ingestion pipeline.
+    LangChain BaseLoader subclass (listing 5.5) that strips HTML and scans body
+    and metadata for injection patterns.
 
-    Requires: pip install langchain-core==0.2.10, beautifulsoup4==4.12.3
+    Clean documents are yielded to the ingestion pipeline. With
+    quarantine_on_match=True (default) a flagged document is held out of the
+    output and appended to self.quarantined with its original text, a redacted
+    preview, and the matched patterns, for human review (sections 5.2.1, 5.9.1).
+    With quarantine_on_match=False it is redacted, flagged, and yielded.
+    self.quarantined describes the most recent load.
     """
 
-    def __init__(self, raw_documents: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        raw_documents: list[dict[str, Any]],
+        quarantine_on_match: bool = True,
+    ) -> None:
         if _LCDocument is None:
             raise RuntimeError(
-                "langchain-core not installed. Run: pip install langchain-core==0.2.10"
+                "langchain-core not installed. "
+                "Run: pip install -r requirements.txt -c constraints.txt"
             )
         self._raw_documents = raw_documents
+        self.quarantine_on_match = quarantine_on_match
+        self.quarantined: list[dict[str, Any]] = []
 
     def lazy_load(self):
+        self.quarantined = []
         for raw in self._raw_documents:
-            content = strip_html(raw.get("content", ""))
-            matched = detect_injection(content)
+            original = raw.get("content", "")
+            plain = strip_html(original)
+            matched = detect_injection(plain)
+            content = _redact_injection(plain) if matched else plain
             metadata = dict(raw.get("metadata", {}))
-            if matched:
-                metadata["injection_detected"] = True
-                metadata["injection_patterns"] = matched
-                content = _redact_injection(content)
             # Metadata reaches the context window too (section 5.7.1)
             for key, value in list(metadata.items()):
                 if key == "injection_patterns" or not isinstance(value, str):
@@ -698,13 +684,21 @@ class SanitizingDocumentLoader(_BaseLoader):
                     value = strip_html(value)
                 found = detect_injection(value)
                 if found:
-                    metadata["injection_detected"] = True
-                    metadata["injection_patterns"] = list(
-                        dict.fromkeys(matched + found)
-                    )
-                    matched = metadata["injection_patterns"]
+                    matched = list(dict.fromkeys(matched + found))
                     value = _redact_injection(value)
                 metadata[key] = value
+            if matched:
+                metadata["injection_detected"] = True
+                metadata["injection_patterns"] = matched
+                if self.quarantine_on_match:
+                    self.quarantined.append({
+                        "original_content": plain,
+                        "raw_content": original,
+                        "redacted_preview": content,
+                        "original_metadata": dict(raw.get("metadata", {})),
+                        "metadata": metadata,
+                    })
+                    continue
             yield _LCDocument(page_content=content, metadata=metadata)
 
     def load(self) -> list[Any]:
@@ -712,7 +706,7 @@ class SanitizingDocumentLoader(_BaseLoader):
 
 
 # ---------------------------------------------------------------------------
-# 6. CUSUM-Based Retrieval Anomaly Detector
+# Sections 5.4.3 and 5.8.2 (listing 5.7): CUSUM monitors
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -839,35 +833,54 @@ class CUSUMRetrievalMonitor:
 
 
 def check_score_distribution(
-    scores: list[float],
-    baseline_mean: float,
-    baseline_std: float,
-    min_scores: int = 10,
+    current: list[dict[str, Any]],
+    baseline: dict[str, Any],
+    max_query_delta: float = 0.05,
+    min_queries: int = 10,
 ) -> list[str]:
     """
-    Score distribution regression check (section 5.9.1).
+    Score distribution regression check (section 5.9.1, run by listing 5.8's module).
 
-    Compare recorded top-1 similarity scores for the canonical query set with
-    the release baseline. Return the reasons for failure; empty means pass.
-    Too few or non-finite scores fail.
+    current and baseline["queries"] are lists of
+    {"query_id", "top1_doc_id", "top1_score"}. Per query, the top-1 document
+    must be unchanged and its score within max_query_delta. Across the set, the
+    mean must stay within 2 * baseline_std / sqrt(n) of baseline_mean. Return
+    the reasons for failure; empty means pass.
     """
-    if len(scores) < min_scores:
-        return [f"need at least {min_scores} scores, got {len(scores)}"]
-    arr = np.asarray(scores, dtype=float)
-    if not np.isfinite(arr).all():
-        return ["scores contain NaN or infinite values"]
+    expected = baseline.get("queries", [])
+    if len(expected) < min_queries:
+        return [f"baseline needs at least {min_queries} queries, got {len(expected)}"]
+    by_id = {row["query_id"]: row for row in current}
     failures = []
-    mean_shift = abs(float(arr.mean()) - baseline_mean)
-    std_shift = abs(float(arr.std()) - baseline_std)
-    if not mean_shift <= 2 * baseline_std:
-        failures.append(f"mean similarity shifted {mean_shift:.4f}, exceeds 2*std threshold")
-    if not std_shift <= 2 * baseline_std:
-        failures.append(f"std similarity shifted {std_shift:.4f}, exceeds 2*std threshold")
+    scores = []
+    for want in expected:
+        query_id = want["query_id"]
+        got = by_id.get(query_id)
+        if got is None:
+            failures.append(f"{query_id}: missing from current results")
+            continue
+        score = float(got["top1_score"])
+        if not math.isfinite(score):
+            failures.append(f"{query_id}: score is NaN or infinite")
+            continue
+        scores.append(score)
+        if got["top1_doc_id"] != want["top1_doc_id"]:
+            failures.append(
+                f"{query_id}: top-1 changed from {want['top1_doc_id']} to {got['top1_doc_id']}"
+            )
+        delta = abs(score - want["top1_score"])
+        if delta > max_query_delta:
+            failures.append(f"{query_id}: score moved {delta:.4f}, limit {max_query_delta}")
+    if len(scores) == len(expected):
+        tolerance = 2 * baseline["baseline_std"] / math.sqrt(len(scores))
+        shift = abs(sum(scores) / len(scores) - baseline["baseline_mean"])
+        if not shift <= tolerance:
+            failures.append(f"mean top-1 score shifted {shift:.4f}, limit {tolerance:.4f}")
     return failures
 
 
 # ---------------------------------------------------------------------------
-# 7. Agentic RAG Feedback-Loop Defense
+# Sections 5.6.2 and 5.6.4: Agentic RAG Feedback-Loop Defense
 # ---------------------------------------------------------------------------
 
 # Reuse the detection patterns from chapter 4's injection pipeline
@@ -903,6 +916,10 @@ class AgenticRetrievalStep:
     doc_ids: list[str]
     blocked: bool
     block_reason: str
+    # Similarity score per doc_id (None when the retriever returns no score)
+    scores: list[Optional[float]] = field(default_factory=list)
+    # Candidate documents in context when this step's query was generated
+    source_doc_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -924,11 +941,16 @@ def _document_key(doc: dict[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(str(body).encode()).hexdigest()[:16]
 
 
+def _document_score(doc: dict[str, Any]) -> Optional[float]:
+    value = doc.get("score", doc.get("similarity"))
+    return None if value is None else float(value)
+
+
 def agentic_retrieve_with_loop_defense(
     initial_query: str,
     retrieve_fn: Callable[[str], list[dict[str, Any]]],
     max_steps: int = MAX_RETRIEVAL_STEPS,
-    followup_query_fn: Optional[Callable[[list[dict[str, Any]]], Optional[str]]] = None,
+    followup_query_fn: Optional[Callable[[list[dict[str, Any]]], Any]] = None,
 ) -> AgenticRetrievalTrace:
     """
     Run an agentic retrieval loop with three defenses layered together
@@ -936,43 +958,57 @@ def agentic_retrieve_with_loop_defense(
     validation (validate_followup_query), and duplicate-document loop
     detection.
 
-    followup_query_fn receives the documents retrieved in the current step
-    and returns the next query to execute, or None to stop the loop. Every
-    step is recorded, so the returned trace is also the query-provenance
-    log referenced in section 5.6.4: which document produced which
-    follow-up query, and whether that query was blocked.
+    followup_query_fn receives the documents retrieved in the current step and
+    returns the next query, a (query, source_doc_ids) tuple when it can cite
+    its sources, or None to stop. Each step records its query, document IDs,
+    similarity scores, and source_doc_ids: the documents in context when the
+    query was generated (every candidate from the prior step unless the
+    generator cites a subset). This is the provenance log of section 5.6.4. It
+    narrows an investigation to those candidates; it does not decide whether
+    the model or an injected instruction produced the query.
     """
     trace = AgenticRetrievalTrace()
     seen_doc_ids: set[str] = set()
     query = initial_query
+    source_doc_ids: list[str] = []
 
     for step in range(1, max_steps + 1):
         if step > 1 and not validate_followup_query(query):
             trace.steps.append(AgenticRetrievalStep(
                 step, query, [], True,
                 "Follow-up query blocked: sensitive-topic pattern matched",
+                source_doc_ids=source_doc_ids,
             ))
             trace.terminated_reason = "blocked_query"
             break
 
         docs = retrieve_fn(query)
         doc_ids = [_document_key(d) for d in docs]
+        scores = [_document_score(d) for d in docs]
 
         if seen_doc_ids.intersection(doc_ids):
             trace.steps.append(AgenticRetrievalStep(
                 step, query, doc_ids, True,
                 "Retrieval loop detected: document already seen this session",
+                scores, source_doc_ids,
             ))
             trace.terminated_reason = "loop_detected"
             break
 
         seen_doc_ids.update(doc_ids)
-        trace.steps.append(AgenticRetrievalStep(step, query, doc_ids, False, ""))
+        trace.steps.append(AgenticRetrievalStep(
+            step, query, doc_ids, False, "", scores, source_doc_ids,
+        ))
 
         if followup_query_fn is None:
             trace.terminated_reason = "completed"
             break
-        next_query = followup_query_fn(docs)
+        followup = followup_query_fn(docs)
+        if isinstance(followup, tuple):
+            next_query, cited = followup
+            source_doc_ids = list(cited)
+        else:
+            next_query, source_doc_ids = followup, list(doc_ids)
         if next_query is None:
             trace.terminated_reason = "completed"
             break
@@ -984,7 +1020,7 @@ def agentic_retrieve_with_loop_defense(
 
 
 # ---------------------------------------------------------------------------
-# 8. Haystack Injection Pattern Detector
+# Listing 5.6 (section 5.7.3): Haystack Sanitization Pipeline
 # ---------------------------------------------------------------------------
 
 # haystack-ai is optional: this module must import cleanly whether or not
@@ -1001,23 +1037,24 @@ if _HAYSTACK_AVAILABLE:
     @_haystack_component
     class InjectionPatternDetector:
         """
-        Haystack component (listing 5.6): scan document content for
-        injection patterns before indexing.
+        Haystack component (listing 5.6): scan document content for injection
+        patterns before indexing.
 
-        Reuses the same INJECTION_PATTERNS list and redaction logic as
-        SanitizingDocumentLoader (listing 5.5) — the detection rules are
-        framework-independent, only the wrapper differs. Documents with
-        detected patterns are flagged in metadata (injection_detected=True,
-        injection_patterns=[...]) and their injected content is replaced
-        with REDACTION_PLACEHOLDER. Documents without injections pass
-        through unchanged.
+        Clean documents leave on the "documents" output. Flagged documents
+        leave on "quarantined" with their content as received by this component
+        plus injection_detected, injection_patterns, and redacted_preview in
+        metadata, for human review. Shares INJECTION_PATTERNS with listing 5.5.
 
         Requires: pip install haystack-ai==2.3.1
         """
 
-        @_haystack_component.output_types(documents=list[_HaystackDocument])
+        @_haystack_component.output_types(
+            documents=list[_HaystackDocument],
+            quarantined=list[_HaystackDocument],
+        )
         def run(self, documents: list[_HaystackDocument]) -> dict[str, Any]:
             cleaned = []
+            quarantined = []
             for doc in documents:
                 content = doc.content or ""
                 matched = detect_injection(content)
@@ -1025,9 +1062,38 @@ if _HAYSTACK_AVAILABLE:
                 if matched:
                     meta["injection_detected"] = True
                     meta["injection_patterns"] = matched
-                    content = _redact_injection(content)
-                cleaned.append(_HaystackDocument(content=content, meta=meta))
-            return {"documents": cleaned}
+                    meta["redacted_preview"] = _redact_injection(content)
+                    quarantined.append(_HaystackDocument(content=content, meta=meta))
+                else:
+                    cleaned.append(_HaystackDocument(content=content, meta=meta))
+            return {"documents": cleaned, "quarantined": quarantined}
+
+    def build_sanitizing_haystack_pipeline(document_store: Any = None):
+        """
+        Wire converter -> cleaner -> detector -> splitter -> writer (listing 5.6).
+
+        Detection runs before splitting, so a payload cannot straddle two
+        chunks and escape per-chunk matching. HTMLToDocument needs trafilatura.
+        """
+        from haystack import Pipeline
+        from haystack.components.converters import HTMLToDocument
+        from haystack.components.preprocessors import DocumentCleaner, DocumentSplitter
+        from haystack.components.writers import DocumentWriter
+        from haystack.document_stores.in_memory import InMemoryDocumentStore
+
+        store = InMemoryDocumentStore() if document_store is None else document_store
+        pipeline = Pipeline()
+        pipeline.add_component("converter", HTMLToDocument())
+        pipeline.add_component("cleaner", DocumentCleaner())
+        pipeline.add_component("detector", InjectionPatternDetector())
+        pipeline.add_component("splitter", DocumentSplitter(split_by="word", split_length=200))
+        pipeline.add_component("writer", DocumentWriter(document_store=store))
+
+        pipeline.connect("converter.documents", "cleaner.documents")
+        pipeline.connect("cleaner.documents", "detector.documents")
+        pipeline.connect("detector.documents", "splitter.documents")
+        pipeline.connect("splitter.documents", "writer.documents")
+        return pipeline
 
 else:  # pragma: no cover - exercised only without the optional dep
 
@@ -1043,6 +1109,9 @@ else:  # pragma: no cover - exercised only without the optional dep
                 "haystack-ai is required for InjectionPatternDetector. "
                 "Install with: pip install haystack-ai==2.3.1"
             )
+
+    def build_sanitizing_haystack_pipeline(document_store: Any = None):
+        InjectionPatternDetector()  # raises with the install hint
 
 
 # ---------------------------------------------------------------------------
