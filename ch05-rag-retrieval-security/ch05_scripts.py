@@ -1088,7 +1088,8 @@ if _HAYSTACK_AVAILABLE:
         pipeline.add_component("converter", HTMLToDocument())
         pipeline.add_component("cleaner", DocumentCleaner())
         pipeline.add_component("detector", InjectionPatternDetector())
-        pipeline.add_component("splitter", DocumentSplitter(split_by="word", split_length=200))
+        splitter = DocumentSplitter(split_by="word", split_length=200)
+        pipeline.add_component("splitter", splitter)
         pipeline.add_component("writer", DocumentWriter(document_store=store))
 
         pipeline.connect("converter.documents", "cleaner.documents")
