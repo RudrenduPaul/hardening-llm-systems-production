@@ -1,9 +1,25 @@
-# Hardening LLM Systems in Production: Companion Code
+<div align="center">
 
-[![CI](https://github.com/RudrenduPaul/hardening-llm-systems-production/actions/workflows/test-notebooks.yml/badge.svg?branch=main)](https://github.com/RudrenduPaul/hardening-llm-systems-production/actions/workflows/test-notebooks.yml)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB.svg?logo=python&logoColor=white)](requirements.txt)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Publisher](https://img.shields.io/badge/Publisher-Manning%20Publications-CC0000.svg)](https://www.manning.com)
+# Hardening LLM Systems in Production
+
+### Your LLM app works in the demo. This is the code that keeps it standing in production.
+
+[![Manning Publications](https://img.shields.io/badge/MANNING-PUBLICATIONS-D50000?style=for-the-badge)](https://www.manning.com)
+[![Companion Code](https://img.shields.io/badge/COMPANION%20CODE-11%20CHAPTERS-7C3AED?style=for-the-badge&logo=jupyter&logoColor=white)](#table-of-contents)
+[![Python 3.10 and 3.11](https://img.shields.io/badge/PYTHON-3.10%20%7C%203.11-0A66FF?style=for-the-badge&logo=python&logoColor=white)](requirements.txt)
+[![License: MIT](https://img.shields.io/badge/LICENSE-MIT-00B37E?style=for-the-badge)](LICENSE)
+
+[![Hallucinations](https://img.shields.io/badge/Hallucinations-E6007A?style=flat-square)](ch02-detecting-hallucinations/)
+[![Prompt Injection](https://img.shields.io/badge/Prompt%20Injection-FF5A1F?style=flat-square)](ch04-prompt-injection-defense/)
+[![RAG Security](https://img.shields.io/badge/RAG%20Security-0891B2?style=flat-square)](ch05-rag-retrieval-security/)
+[![Red Teaming](https://img.shields.io/badge/Red%20Teaming-BE123C?style=flat-square)](ch06-red-teaming/)
+[![Agent Containment](https://img.shields.io/badge/Agent%20Containment-6D28D9?style=flat-square)](ch07-autonomous-agents-scope-containment-monitoring/)
+[![PII and Erasure](https://img.shields.io/badge/PII%20and%20Erasure-047857?style=flat-square)](ch08-pii-memorization-right-to-erasure/)
+[![EU AI Act and NIST](https://img.shields.io/badge/EU%20AI%20Act%20and%20NIST-1D4ED8?style=flat-square)](ch10-eu-ai-act-nist-engineering-artifacts/)
+
+</div>
+
+**Stop hallucinations, block prompt injection, lock down retrieval, contain agents, and produce EU AI Act evidence.** Every chapter ships a runnable notebook and script you can adapt to your own stack, and most run fully offline without API keys.
 
 | | |
 |---|---|
@@ -27,7 +43,7 @@ cd hardening-llm-systems-production
 - `pip install -r requirements.txt -c constraints.txt`
 - `python -m spacy download en_core_web_lg` (needed for Presidio NER in Chapter 8)
 
-All library versions in `requirements.txt` are pinned with `==` for full reproducibility. A weekly CI job flags version drift automatically; check the **Actions** tab for current freshness status.
+Tested versions of every dependency are locked in `constraints.txt`.
 
 ---
 
@@ -126,12 +142,6 @@ The most commonly needed keys:
 | `ANTHROPIC_API_KEY` | 9 | Optional: mock mode used if absent |
 | `PINECONE_API_KEY` | 5 | Optional: stub client used if absent |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | 7, 11 | Optional: in-memory mode if absent |
-
----
-
-## CI freshness policy
-
-A weekly GitHub Actions workflow executes all notebooks to verify they run without error. If a library update breaks a notebook, an issue is opened automatically. Check the **Actions** tab for current freshness status.
 
 ---
 
