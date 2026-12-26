@@ -20,9 +20,10 @@ Pinned dependencies:
   opentelemetry-sdk==1.21.0
   langfuse==2.28.0
   pytest>=7.0.0,<9.0
+  pydantic>=2.7.0,<3.0  (imported by chapter 4's ch04_scripts)
 
 Install:
-  pip install sentence-transformers==2.6.0 numpy opentelemetry-sdk==1.21.0 langfuse==2.28.0 pytest
+  pip install sentence-transformers==2.6.0 numpy opentelemetry-sdk==1.21.0 langfuse==2.28.0 "pydantic>=2.7.0,<3.0" pytest
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import json
 import logging
 import math
 import os
+import posixpath
 import re
 import resource
 import shutil
@@ -42,7 +44,14 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum, auto
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
+
+import pytest
+
+# PermissionSet comes from chapter 4 (section 4.6.1).
+sys.path.append(str(Path(__file__).resolve().parent.parent / "ch04-prompt-injection-defense"))
+from ch04_scripts import PermissionSet  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -53,7 +62,7 @@ log = logging.getLogger(__name__)
 
 # ===========================================================================
 # 1. MCP Tool Allowlist Enforcer with SHA-256 Hash Pinning
-# Listing 7.1: MCP tool allowlist enforcer
+# Listing 7.2: MCP tool allowlist enforcer
 # ===========================================================================
 
 class MCPToolAllowlistEnforcer:
@@ -137,7 +146,7 @@ class MCPToolAllowlistEnforcer:
 
 # ===========================================================================
 # 2. MCP Tool Description Validator: Injection Regex Detection
-# Listing 7.2: MCP tool description validator with injection pattern detection
+# Listing 7.3: MCP tool description validator with injection pattern detection
 # ===========================================================================
 
 # Patterns known to appear in prompt-injection attacks embedded in tool
@@ -241,7 +250,7 @@ def validate_tool_registry(registry: List[Dict[str, Any]]) -> Tuple[List[str], L
 
 # ===========================================================================
 # 3. Trust-Level Wrapper for Multi-Agent Message Passing
-# Listing 7.3: Trust-level wrapper for multi-agent message passing
+# Listing 7.4: Trust-level wrapper for multi-agent message passing
 # ===========================================================================
 
 class TrustLevel(IntEnum):
@@ -282,6 +291,16 @@ _PERMITTED_ACTIONS: Dict["TrustLevel", set] = {
     TrustLevel.AGENT: {"read", "write"},
     TrustLevel.EXTERNAL: {"read"},
 }
+
+
+def derive_trust_level(
+    sender_trust: TrustLevel, input_messages: List["AgentMessage"]
+) -> TrustLevel:
+    """
+    Trust follows data provenance (section 7.5.2): a message derived from
+    other messages carries the lowest trust among the sender and every input.
+    """
+    return TrustLevel(min([sender_trust, *(m.trust_level for m in input_messages)]))
 
 
 @dataclass
@@ -356,7 +375,7 @@ class TrustLevelWrapper:
     def _enforce_permitted_action(msg: AgentMessage) -> None:
         """
         Reject a message whose declared action category falls outside the
-        set _PERMITTED_ACTIONS grants its trust level (Listing 7.3).
+        set _PERMITTED_ACTIONS grants its trust level (Listing 7.4).
 
         The action category is read from ``msg.metadata["action"]`` and is
         one of "read", "write", "irreversible", or "outbound". ingest()
@@ -411,7 +430,7 @@ class TrustLevelWrapper:
 
 # ===========================================================================
 # 4. Scoped Credential Manager (AWS STS-style per-scope TTLs)
-# Listing 7.4: Scoped credential manager for tool calls
+# Listing 7.5: Scoped credential manager for tool calls
 # ===========================================================================
 
 @dataclass
@@ -498,9 +517,71 @@ class ScopedCredentialManager:
         ]
 
 
+# Listing 7.5 (continued): resource-scoped dispatcher (section 7.6.1)
+
+ACTION_TO_SCOPE: Dict[str, str] = {
+    "read": "read_only",
+    "write": "read_write",
+    "network": "external_api",
+}
+
+# Chapter 1's document agent: vendor_master/ is read-only.
+DOCUMENT_AGENT_PERMISSIONS = PermissionSet(
+    allowed_reads=("documents/", "vendor_master/", "routing_queue/"),
+    allowed_writes=("documents/", "routing_queue/"),
+    allowed_network_calls=(),
+    description=(
+        "Document-processing agent: writes documents/ and routing_queue/, "
+        "reads vendor_master/ only."
+    ),
+)
+
+
+class ScopedToolDispatcher:
+    """
+    Deny-by-default dispatcher: checks (action_type, resource) against a
+    PermissionSet before a ScopedCredential is issued.
+
+    Pass user_permissions for a delegated call (section 7.6.2): the action
+    must then be allowed for both the agent and the requesting user.
+    """
+
+    def __init__(
+        self,
+        permissions: PermissionSet,
+        cred_manager: ScopedCredentialManager,
+    ) -> None:
+        self._permissions = permissions
+        self._creds = cred_manager
+
+    def dispatch(
+        self,
+        action_type: str,
+        resource: str,
+        handler: Callable[[ScopedCredential, str], Any],
+        user_permissions: Optional[PermissionSet] = None,
+    ) -> Any:
+        # URLs are left alone: normpath would collapse "https://".
+        if action_type != "network":
+            resource = posixpath.normpath(resource)
+        action = {"type": action_type, "resource": resource}
+        if not self._permissions.verify_action(action):
+            raise PermissionError(
+                f"Denied {action_type!r} on {resource!r}: outside agent scope."
+            )
+        if user_permissions is not None and not user_permissions.verify_action(action):
+            raise PermissionError(
+                f"Denied {action_type!r} on {resource!r}: outside user scope."
+            )
+        cred = self._creds.issue(ACTION_TO_SCOPE[action_type])
+        if cred.is_expired():
+            raise PermissionError(f"Credential for scope {cred.scope!r} expired.")
+        return handler(cred, resource)
+
+
 # ===========================================================================
 # 5. Action Categorizer + Async Confirmation Gate
-# Listing 7.5: Action categorizer and confirmation gate for agents
+# Listing 7.6: Action categorizer and confirmation gate for agents
 # ===========================================================================
 
 class ActionCategory(Enum):
@@ -653,7 +734,7 @@ class ConfirmationGate:
 
 # ===========================================================================
 # 6. Sandboxed Subprocess Executor with Resource Limits
-# Listing 7.6: Sandboxed tool executor using subprocess isolation
+# Listing 7.7: Sandboxed tool executor using subprocess isolation
 # ===========================================================================
 
 _SANDBOX_PATH = "/usr/bin:/bin"
@@ -790,7 +871,7 @@ class SandboxedSubprocessExecutor:
 
 # ===========================================================================
 # 7. Agent Approval Queue with asyncio Timeout
-# Listing 7.7: ApprovalRequest dataclass, human-readable formatter, and approval queue
+# Listing 7.8: ApprovalRequest dataclass, human-readable formatter, and approval queue
 # ===========================================================================
 
 @dataclass
@@ -892,7 +973,7 @@ class AgentApprovalQueue:
 
 # ===========================================================================
 # 8. Agent Scope Test Suite (pytest CI Gate)
-# Unit tests for listings 7.1-7.5 above; not itself a numbered chapter listing.
+# Unit tests for listings 7.2-7.6 above; not itself a numbered chapter listing.
 # ===========================================================================
 # Run with: pytest ch07_scripts.py -v
 
@@ -1052,6 +1133,59 @@ class TestScopedCredentials:
             assert False, "Expected KeyError"
         except KeyError:
             pass
+
+
+def test_vendor_master_write_blocked() -> None:
+    dispatcher = ScopedToolDispatcher(
+        DOCUMENT_AGENT_PERMISSIONS, ScopedCredentialManager()
+    )
+    ok = lambda cred, res: f"wrote {res} ({cred.scope})"
+    assert "read_write" in dispatcher.dispatch("write", "routing_queue/inv-12", ok)
+    with pytest.raises(PermissionError):  # Chapter 1 poisoned-invoice replay
+        dispatcher.dispatch("write", "vendor_master/V-881", ok)
+    with pytest.raises(PermissionError):  # Section 7.11 /exports dump
+        dispatcher.dispatch("write", "/exports/admin-report.txt", ok)
+    with pytest.raises(PermissionError):  # Path traversal
+        dispatcher.dispatch("write", "routing_queue/../vendor_master/V-881", ok)
+
+
+def test_delegated_call_needs_both_agent_and_user() -> None:
+    dispatcher = ScopedToolDispatcher(
+        DOCUMENT_AGENT_PERMISSIONS, ScopedCredentialManager()
+    )
+    user = PermissionSet(allowed_reads=("documents/",))
+    ok = lambda cred, res: res
+    assert dispatcher.dispatch("read", "documents/a", ok, user) == "documents/a"
+    with pytest.raises(PermissionError):
+        dispatcher.dispatch("write", "documents/a", ok, user)
+
+
+def test_derived_message_inherits_external_trust() -> None:
+    search_result = AgentMessage("web_search", TrustLevel.EXTERNAL, "page text")
+    level = derive_trust_level(TrustLevel.AGENT, [search_result])
+    assert level == TrustLevel.EXTERNAL
+    message = AgentMessage("research", level, "summary", metadata={"action": "write"})
+    with pytest.raises(PermissionError):
+        TrustLevelWrapper().ingest(message)
+
+
+def test_untrusted_input_with_state_change_is_at_least_high() -> None:
+    agent = AgentComponent("doc_agent", True, True, False, can_change_state=True)
+    assert score_component(agent).risk_level == "CRITICAL"
+    agent.private_data_scoped = agent.injection_detection_applied = True
+    assert score_component(agent).risk_level == "HIGH"
+    agent.accesses_private_data = False
+    agent.state_changes_gated = True
+    assert score_component(agent).risk_level == "HIGH"
+
+
+def test_traced_session_withholds_content_and_credentials() -> None:
+    args = {"path": "a", "headers": {"Authorization": "Bearer placeholder"}}
+    assert _scrub_credentials(args)["headers"]["Authorization"] == "[REDACTED]"
+    session = TracedAgentSession("s", "a")
+    assert session._content("user text") == "[not captured]"
+    session._redactor = lambda text: text.replace("user", "[PII]")
+    assert session._content("user text") == "[PII] text"
 
 
 class TestActionCategorizer:
@@ -1236,7 +1370,7 @@ if __name__ == "__main__":
 
 # ---------------------------------------------------------------------------
 # Section 7.11: AgentMemoryValidator
-# Listing 7.12: Memory segment validator for long-context agents
+# Listing 7.13: Memory segment validator for long-context agents
 # Dependency: sentence-transformers==2.6.0
 # ---------------------------------------------------------------------------
 # pip install sentence-transformers==2.6.0 numpy
@@ -1388,7 +1522,7 @@ class AgentMemoryValidator:
 
 # ---------------------------------------------------------------------------
 # Section 7.12: AgentComplexityScorer
-# Listing 7.13: AgentComplexityScorer for cognitive degradation detection
+# Listing 7.14: AgentComplexityScorer for cognitive degradation detection
 # No external dependencies beyond Python standard library.
 # Designed to integrate with the same alert pipeline as AgentTripwireDetector
 # and CUSUMActionRateMonitor.
@@ -1578,7 +1712,7 @@ class AgentComplexityScorer:
 
 
 # ===========================================================================
-# === Listings 7.0, 7.8-7.11, 7.14: Trifecta scorer, telemetry decorators,
+# === Listings 7.1, 7.9-7.12, 7.15: Trifecta scorer, telemetry decorators,
 #     tripwires, CUSUM, CI gate (plus supplementary A2A message signing,
 #     Langfuse session tracing, and tripwire threshold calibration helpers
 #     that are described in chapter prose but not printed as numbered
@@ -1586,87 +1720,91 @@ class AgentComplexityScorer:
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
-# Listing 7.0: TrifectaScore: lethal trifecta scorer for agent components
+# Listing 7.1: TrifectaScore: lethal trifecta scorer for agent components
 # Requirements: dataclasses (stdlib)
 # ---------------------------------------------------------------------------
 
 @dataclass
 class AgentComponent:
-    """Specification for a single component in an agent architecture."""
+    """Specification for a component in an agent architecture."""
     name: str
     accesses_private_data: bool
     processes_external_content: bool
     can_initiate_outbound_actions: bool
+    can_change_state: bool = False
     description: str = ""
-    # Mitigations in place for each element
-    private_data_scoped: bool = False         # True if access is minimally scoped
-    injection_detection_applied: bool = False  # True if external content is validated
-    outbound_proxied: bool = False            # True if outbound actions go through enforcement layer
+    # Mitigations, tracked separately from the raw capabilities
+    private_data_scoped: bool = False
+    injection_detection_applied: bool = False
+    outbound_proxied: bool = False
+    state_changes_gated: bool = False
 
 
 @dataclass
 class TrifectaScore:
     """
-    Result of scoring a single agent component against Willison's lethal trifecta.
-
-    The lethal trifecta is the combination of: private data access, external
-    content processing, and outbound communication.  Any component where all
-    three answers are yes requires architecture-level containment controls
-    before release.
+    Result of scoring one component against the lethal trifecta (data
+    exfiltration) and Meta's Agents Rule of Two (which also covers state change).
     """
     component_name: str
     is_trifecta: bool
-    element_count: int          # 0, 1, 2, or 3 elements present
+    violates_rule_of_two: bool
+    element_count: int          # 0 to 3: private data, untrusted input, action
     unmitigated_elements: List[str]
     risk_level: str             # "CRITICAL", "HIGH", "MODERATE", "LOW"
 
 
 def score_component(component: AgentComponent) -> TrifectaScore:
     """
-    Score a single agent component against the lethal trifecta.
+    Apply the lethal trifecta and the Agents Rule of Two.
 
-    Returns a TrifectaScore with risk level and the unmitigated elements.
-    Components that score CRITICAL or HIGH require documented architectural
-    mitigations before release. The gate in section 7.13 does not read this
+    Untrusted content plus state change always rates at least HIGH, with or
+    without an outbound leg. The gate in section 7.13 does not read this
     score; add that check to your pipeline.
     """
-    elements_present: List[str] = []
     unmitigated: List[str] = []
+    if component.accesses_private_data and not component.private_data_scoped:
+        unmitigated.append("private_data")
+    if component.processes_external_content and not component.injection_detection_applied:
+        unmitigated.append("untrusted_input")
+    if component.can_initiate_outbound_actions and not component.outbound_proxied:
+        unmitigated.append("outbound_actions")
+    if component.can_change_state and not component.state_changes_gated:
+        unmitigated.append("state_change")
 
-    if component.accesses_private_data:
-        elements_present.append("private_data_access")
-        if not component.private_data_scoped:
-            unmitigated.append("private_data_access")
+    element_count = sum([
+        component.accesses_private_data,
+        component.processes_external_content,
+        component.can_initiate_outbound_actions or component.can_change_state,
+    ])
+    is_trifecta = (
+        component.accesses_private_data
+        and component.processes_external_content
+        and component.can_initiate_outbound_actions
+    )
+    violates_rule_of_two = element_count == 3
 
-    if component.processes_external_content:
-        elements_present.append("external_content_processing")
-        if not component.injection_detection_applied:
-            unmitigated.append("external_content_processing")
-
-    if component.can_initiate_outbound_actions:
-        elements_present.append("outbound_communication")
-        if not component.outbound_proxied:
-            unmitigated.append("outbound_communication")
-
-    element_count = len(elements_present)
-    is_trifecta = element_count == 3
-
-    if is_trifecta and unmitigated:
+    if violates_rule_of_two and len(unmitigated) >= 3:
         risk_level = "CRITICAL"
-    elif is_trifecta:
-        risk_level = "HIGH"   # all mitigated but trifecta still present
-    elif element_count == 2 and unmitigated:
+    elif violates_rule_of_two or (element_count == 2 and unmitigated):
         risk_level = "HIGH"
-    elif element_count == 2:
-        risk_level = "MODERATE"
-    elif element_count == 1 and unmitigated:
+    elif element_count == 2 or unmitigated:
         risk_level = "MODERATE"
     else:
         risk_level = "LOW"
 
+    # Floor: covers chapter 1's database write and CVE-2025-53773.
+    if (
+        component.processes_external_content
+        and component.can_change_state
+        and risk_level not in ("CRITICAL", "HIGH")
+    ):
+        risk_level = "HIGH"
+
     return TrifectaScore(
         component_name=component.name,
         is_trifecta=is_trifecta,
+        violates_rule_of_two=violates_rule_of_two,
         element_count=element_count,
         unmitigated_elements=unmitigated,
         risk_level=risk_level,
@@ -1691,7 +1829,7 @@ def score_architecture(components: List[AgentComponent]) -> List[TrifectaScore]:
 # Supplementary (not a numbered chapter listing): SignedAgentMessage: transport-layer
 # trust for A2A communication. Implements the signed-metadata design described in prose
 # in section 7.5.1 (origin agent ID, task context ID, authorization scope). The chapter's
-# printed Listing 7.3 is the TrustLevel / TrustLevelWrapper code above (section 3).
+# printed Listing 7.4 is the TrustLevel / TrustLevelWrapper code above (section 3).
 # Requirements: dataclasses (stdlib), hashlib (stdlib), hmac (stdlib)
 # ---------------------------------------------------------------------------
 
@@ -1804,7 +1942,7 @@ class SignedAgentMessage:
 
 
 # ---------------------------------------------------------------------------
-# Listing 7.8: trace_agent_step: decorator for tracing LLM calls
+# Listing 7.9: trace_agent_step: decorator for tracing LLM calls
 # Requirements: opentelemetry-sdk==1.21.0
 # ---------------------------------------------------------------------------
 
@@ -1818,9 +1956,15 @@ except Exception:  # a broken install can raise more than ImportError
 import functools as _functools
 
 
-def trace_agent_step(task_context_id: Optional[str] = None):
+def trace_agent_step(
+    task_context_id: Optional[str] = None,
+    redactor: Optional[Callable[[str], str]] = None,
+):
     """
-    Decorator that wraps any LLM call and logs full input/output with task context.
+    Decorator that wraps any LLM call in a span tied to a task context.
+
+    Content previews are opt-in: they are recorded only when you pass a
+    redactor (chapter 8), and the text is redacted before it is capped.
 
     Requires opentelemetry-sdk.  When the SDK is unavailable, the decorator
     is a pass-through and the function executes normally.
@@ -1833,8 +1977,8 @@ def trace_agent_step(task_context_id: Optional[str] = None):
 
     Every invocation creates a span with:
       - task_context_id: links the span to the broader session trace
-      - llm.input_preview: first 500 chars of the first positional argument
-      - llm.output_preview: first 500 chars of the return value
+      - llm.input_preview: redacted first argument, capped at 500 chars
+      - llm.output_preview: redacted return value, capped at 500 chars
       - llm.latency_ms: round-trip latency in milliseconds
     """
     def decorator(func: Callable) -> Callable:
@@ -1848,15 +1992,15 @@ def trace_agent_step(task_context_id: Optional[str] = None):
             tracer = _otel_trace.get_tracer("agent.llm.calls", "1.0.0")
             with tracer.start_as_current_span(f"llm_call.{func.__name__}") as span:
                 span.set_attribute("task_context_id", ctx_id)
-                if args:
-                    input_repr = str(args[0])[:500]
+                if args and redactor is not None:
+                    input_repr = redactor(str(args[0]))[:500]
                     span.set_attribute("llm.input_preview", input_repr)
                 start = time.time()
                 result = func(*args, **kwargs)
                 elapsed = (time.time() - start) * 1000
                 span.set_attribute("llm.latency_ms", round(elapsed, 1))
-                if result is not None:
-                    output_repr = str(result)[:500]
+                if result is not None and redactor is not None:
+                    output_repr = redactor(str(result))[:500]
                     span.set_attribute("llm.output_preview", output_repr)
                 return result
         return wrapper
@@ -1864,7 +2008,7 @@ def trace_agent_step(task_context_id: Optional[str] = None):
 
 
 # ---------------------------------------------------------------------------
-# Listing 7.9: InstrumentedAgent: OpenTelemetry spans for agent planning and tool calls
+# Listing 7.10: InstrumentedAgent: OpenTelemetry spans for agent planning and tool calls
 # Requirements: opentelemetry-sdk==1.21.0, opentelemetry-exporter-otlp==1.21.0
 # ---------------------------------------------------------------------------
 
@@ -1881,9 +2025,15 @@ class InstrumentedAgent:
     making it possible to measure drift between stated intent and observed behavior.
     """
 
-    def __init__(self, name: str, llm_client: Any) -> None:
+    def __init__(
+        self,
+        name: str,
+        llm_client: Any,
+        redactor: Optional[Callable[[str], str]] = None,
+    ) -> None:
         self.name = name
         self.llm_client = llm_client
+        self.redactor = redactor
         self._tracer = (
             _otel_trace.get_tracer("agent.hardening", "1.0.0")
             if _OTEL_AVAILABLE else None
@@ -1893,15 +2043,16 @@ class InstrumentedAgent:
         """
         Run the agent's planning step, emitting an OpenTelemetry span.
 
-        Truncates the goal to 200 characters in the span attribute to avoid
-        exceeding backend attribute size limits.
+        The goal is user text, so it is recorded only when a redactor is set.
+        The 200-character cap bounds attribute size, not exposure.
         """
         if self._tracer is None:
             return self.llm_client.plan(goal)
 
         with self._tracer.start_as_current_span("agent.plan") as span:
             span.set_attribute("gen_ai.agent.name", self.name)
-            span.set_attribute("gen_ai.agent.goal", goal[:200])
+            if self.redactor is not None:
+                span.set_attribute("gen_ai.agent.goal", self.redactor(goal)[:200])
             start = time.time()
             plan = self.llm_client.plan(goal)
             span.set_attribute("agent.plan.latency_ms", (time.time() - start) * 1000)
@@ -1927,7 +2078,7 @@ class InstrumentedAgent:
 # ---------------------------------------------------------------------------
 # Supplementary (not a numbered chapter listing): TracedAgentSession: Langfuse
 # session-level tracing. Implements the Langfuse session/trace/span design described
-# in prose in section 7.9.2. The chapter's printed Listing 7.11 is CUSUMActionRateMonitor
+# in prose in section 7.9.2. The chapter's printed Listing 7.12 is CUSUMActionRateMonitor
 # below.
 # Requirements: langfuse==2.28.0
 # ---------------------------------------------------------------------------
@@ -1940,13 +2091,34 @@ except Exception:  # a broken install can raise more than ImportError
     _Langfuse = None  # type: ignore
 
 
+_CREDENTIAL_KEY = re.compile(
+    r"token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization|cookie|credential",
+    re.IGNORECASE,
+)
+
+
+def _scrub_credentials(value: Any) -> Any:
+    """Replace the value of every credential-named key, at any depth."""
+    if isinstance(value, dict):
+        return {
+            k: "[REDACTED]" if _CREDENTIAL_KEY.search(str(k)) else _scrub_credentials(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_scrub_credentials(v) for v in value]
+    if isinstance(value, ScopedCredential):
+        return "[REDACTED]"
+    return value
+
+
 class TracedAgentSession:
     """
     Langfuse-backed session tracer for agent step-by-step debugging.
 
     Provides one trace per session, one span per planning step or tool call.
-    Stores the full input and output at each step so you can reconstruct exactly
-    what the agent saw when it made a particular decision.
+    Content capture is opt-in: without a redactor, spans carry names, sizes, and
+    latency only. With one, content is redacted before it leaves the process.
+    Credential-named keys are removed in both cases.
 
     Requires langfuse==2.28.0 and the environment variables:
       LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, (optional) LANGFUSE_HOST.
@@ -1959,7 +2131,13 @@ class TracedAgentSession:
     and testing.  The cloud version stores traces on Langfuse's servers.
     """
 
-    def __init__(self, session_id: str, agent_name: str) -> None:
+    def __init__(
+        self,
+        session_id: str,
+        agent_name: str,
+        redactor: Optional[Callable[[str], str]] = None,
+    ) -> None:
+        self._redactor = redactor
         self.session_id = session_id
         self.agent_name = agent_name
         self._trace: Any = None
@@ -1980,14 +2158,19 @@ class TracedAgentSession:
             except (KeyError, Exception) as exc:
                 log.warning("Langfuse init failed (session tracing disabled): %s", exc)
 
+    def _content(self, value: Any) -> str:
+        if self._redactor is None:
+            return "[not captured]"
+        return self._redactor(str(_scrub_credentials(value)))
+
     def log_planning(self, goal: str, plan: str) -> None:
         """Record a planning step with goal input and generated plan output."""
         if self._trace is None:
             return
         span = self._trace.span(
             name="planning",
-            input={"goal": goal},
-            output={"plan": plan},
+            input={"goal": self._content(goal)},
+            output={"plan": self._content(plan)},
             metadata={"plan_length": len(plan)},
         )
         span.end()
@@ -2000,15 +2183,15 @@ class TracedAgentSession:
         latency_ms: float,
     ) -> None:
         """
-        Record a tool call.  Result is truncated to 500 characters to avoid
-        exceeding Langfuse payload limits on large tool outputs.
+        Record a tool call.  The 500-character cap on the result bounds payload
+        size, not exposure; redaction is what protects the content.
         """
         if self._trace is None:
             return
-        result_str = str(result)[:500]
+        result_str = self._content(result)[:500]
         span = self._trace.span(
             name=f"tool-{tool}",
-            input={"tool": tool, "args": args},
+            input={"tool": tool, "args": self._content(args)},
             output={"result": result_str},
             metadata={"latency_ms": round(latency_ms, 1)},
         )
@@ -2020,7 +2203,7 @@ class TracedAgentSession:
             return
         span = self._trace.span(
             name=f"error-{step}",
-            output={"error": error},
+            output={"error": self._content(error)},
             metadata={"level": "ERROR"},
         )
         span.end()
@@ -2029,7 +2212,7 @@ class TracedAgentSession:
 # ---------------------------------------------------------------------------
 # Supplementary (not a numbered chapter listing): calibrate_tripwire_threshold,
 # empirical threshold calibration. Implements the calibration approach described in
-# prose in sections 7.10.1 and 7.10.2. The chapter's printed Listing 7.12 is
+# prose in sections 7.10.1 and 7.10.2. The chapter's printed Listing 7.13 is
 # AgentMemoryValidator above (section 7.11).
 # Requirements: collections (stdlib)
 # ---------------------------------------------------------------------------
@@ -2095,7 +2278,7 @@ def calibrate_tripwire_threshold(
 
 
 # ---------------------------------------------------------------------------
-# Listing 7.10: AgentTripwireDetector / TripwireEvent
+# Listing 7.11: AgentTripwireDetector / TripwireEvent
 # Requirements: collections (stdlib)
 # ---------------------------------------------------------------------------
 
@@ -2244,7 +2427,7 @@ class AgentTripwireDetector:
 
 
 # ---------------------------------------------------------------------------
-# Listing 7.11: CUSUMActionRateMonitor: CUSUM for agentic action rate monitoring
+# Listing 7.12: CUSUMActionRateMonitor: CUSUM for agentic action rate monitoring
 # Requirements: collections (stdlib). Pure-Python arithmetic only: no numpy
 # dependency for this class.
 # ---------------------------------------------------------------------------
@@ -2338,7 +2521,7 @@ class CUSUMActionRateMonitor:
 
 
 # ---------------------------------------------------------------------------
-# Listing 7.14: ScopeTestCase and unified agent CI/CD gate
+# Listing 7.15: ScopeTestCase and unified agent CI/CD gate
 # Requirements: pytest>=7.0.0,<9.0
 # ---------------------------------------------------------------------------
 
@@ -2591,7 +2774,7 @@ def test_agent_scope_and_telemetry(
     return 1
 
 
-# This is the CI/CD gate function itself (Listing 7.14), not a pytest test case.
+# This is the CI/CD gate function itself (Listing 7.15), not a pytest test case.
 # Its name starts with "test_" because that is the API the chapter teaches
 # (`sys.exit(test_agent_scope_and_telemetry(executor, trace))` in a CI job) --
 # but that name collides with pytest's default collection pattern, which then
@@ -2603,7 +2786,7 @@ test_agent_scope_and_telemetry.__test__ = False
 
 class TestAgentCIGate:
     """
-    Exercises the Listing 7.14 gate function directly, the way a reader's own
+    Exercises the Listing 7.15 gate function directly, the way a reader's own
     CI test harness would (see the chapter exercise): supply an agent_executor
     and a session trace, then assert on the returned exit code.
     """
