@@ -24,7 +24,7 @@ Build a production hallucination detection pipeline that combines deepeval's `Ha
 ```bash
 pip install -r ../requirements.txt
 # optional: live BERTScore (Listing 2.2) and the ROUGE snippet in section 2.4
-pip install "bert-score>=0.3.13,<1.0" "torch>=2.0.0,<3.0" "rouge-score>=0.1.2,<0.2"
+pip install "bert-score>=0.3.13,<0.4" "torch>=2.0.0,<3.0" "rouge-score>=0.1.2,<0.2"
 ```
 
 > **No API key required for the notebook demo**: when a package or `OPENAI_API_KEY` is unavailable, the examples fall back to mock scorers, whose results are not model evaluations. With both present, the scoring cells call the OpenAI API and incur cost.

@@ -37,7 +37,7 @@ pip install -r ../requirements.txt -c ../constraints.txt
 |---------|-------------|
 | Re-run policy | Absorbs LLM-as-judge flakiness: by default the merge needs two passing runs out of three, so one passing run is not enough and one failing run does not block (section 3.7.2) |
 | Confidence bound | A `HallucinationCIGate` run passes only when the one-sided 95% Wilson upper bound on the rate is at or below the threshold (section 3.7.1) |
-| Failing-case report | The JSON report lists the first few cases above the threshold with score and reason (section 3.7.4) |
+| Failing-case report | The JSON report lists the highest-scoring cases above the threshold (up to five) with score and reason (section 3.7.4) |
 | Baseline drift detection | Flags a large rate shift as a likely model/provider change: pin the previous snapshot or evaluate the new one as a candidate (section 3.7.3) |
 | Shadow traffic | Compares a candidate guardrail configuration against production on logged traffic before any user sees its output (section 3.6) |
 

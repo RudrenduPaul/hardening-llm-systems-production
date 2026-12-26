@@ -8,20 +8,20 @@ Build a multi-layer defense-in-depth architecture against prompt injection, cove
 |------|-------------|
 | [`ch04_notebook.ipynb`](ch04_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch04-prompt-injection-defense/ch04_notebook.ipynb) | Interactive notebook: test each defense layer individually and as a full pipeline |
 | [`ch04_scripts.py`](ch04_scripts.py) | `MCPToolDefinition`, `embedding_detector`, `PermissionSet`, `ScopeToken`, `PrivilegeScopedLLMClient`, `OutputExfiltrationFilter`, `BlastRadiusLimiter`, `CapabilityToken`, `CapabilityRuntime`, `PromptInjectionDetector`, `InjectionDefensePipeline` |
-| [`ch04_injection_tests.py`](ch04_injection_tests.py) | pytest regression suite covering the validator, scope token, exfiltration filter, detector, and full pipeline |
+| [`ch04_injection_tests.py`](ch04_injection_tests.py) | Listing 4.8: CI regression suite for prompt injection defenses. Covers the validator, scope token, exfiltration filter, detector, and full pipeline |
 | [`ch04_layer2_alternatives.py`](ch04_layer2_alternatives.py) | Swappable layer 2 for Listing 4.6: `SwappableLayer2Detector` and `make_hf_layer2`, which wraps a Hugging Face classifier such as Llama Prompt Guard 2 (gated model; accept its licence first). LLM Guard's repository was archived in July 2026, so treat it as a pinned example. |
-| [`ch04_prompt_hash_gate.py`](ch04_prompt_hash_gate.py) | Listing 4.7: standalone SHA-256 prompt-hash gate for CI |
+| [`ch04_prompt_hash_gate.py`](ch04_prompt_hash_gate.py) | Listing 4.7: Prompt-hash gate for DSPy/AdalFlow prompts (standalone SHA-256 check for CI) |
 
 ## What this chapter builds
 
-- **`MCPToolDefinition`**: Pydantic schema validator for MCP tool definitions; rejects injection-like patterns in tool descriptions and enforces a safe naming policy (listing 4.1)
+- **`MCPToolDefinition`**: Pydantic schema validator for MCP tool definitions; rejects injection-like patterns in tool descriptions and enforces a safe naming policy (Listing 4.1: MCP tool definition validator)
 - **`embedding_detector`**: optional semantic-similarity injection check (sentence-transformers + scikit-learn) that catches paraphrased attacks a keyword filter misses (section 4.5.2)
 - **`PermissionSet`**: statically declared, verified permission set (`allowed_reads`/`allowed_writes`/`allowed_network_calls`) with `CUSTOMER_SUPPORT_PERMISSIONS` and `FINANCIAL_REPORTING_PERMISSIONS` demonstration instances (section 4.6.1)
-- **`ScopeToken` + `PrivilegeScopedLLMClient`**: OAuth-style scope tokens; strips any tool whose required scope isn't granted before the request reaches the model (listing 4.2)
-- **`OutputExfiltrationFilter`**: post-generation scan for URLs (blocked unless they match your full-URL allowlist), base64 blobs, credentials, PII, and a system prompt canary (listing 4.3)
-- **`BlastRadiusLimiter`**: rate limiting and confirmation gates for high-impact tool actions (listing 4.4)
-- **`CapabilityToken` + `CapabilityRuntime`**: simplified CaMeL-inspired capability tokens issued and validated by a trusted runtime the model never sees (listing 4.5)
-- **`PromptInjectionDetector`**: two-layer detection pipeline: regex heuristics plus an optional LLM Guard scanner (listing 4.6). The LLM Guard repository was archived in July 2026 and is no longer maintained
+- **`ScopeToken` + `PrivilegeScopedLLMClient`**: OAuth-style scope tokens; strips any tool whose required scope isn't granted before the request reaches the model (Listing 4.2: Privilege-scoped LLM client wrapper)
+- **`OutputExfiltrationFilter`**: post-generation scan for URLs (blocked unless they match your full-URL allowlist), base64 blobs, credentials, PII, and a system prompt canary (Listing 4.3: Output filter with exfiltration detection)
+- **`BlastRadiusLimiter`**: rate limiting and confirmation gates for high-impact tool actions (Listing 4.4: Blast-radius limiter for tool-using agents)
+- **`CapabilityToken` + `CapabilityRuntime`**: simplified CaMeL-inspired capability tokens issued and validated by a trusted runtime the model never sees (Listing 4.5: Simplified capability-token wrapper)
+- **`PromptInjectionDetector`**: two-layer detection pipeline: regex heuristics plus an optional LLM Guard scanner (Listing 4.6: Injection detection pipeline). The LLM Guard repository was archived in July 2026 and is no longer maintained
 - **`InjectionDefensePipeline`**: composable chain: validate tools → detect injection → check scope token → apply blast-radius limits → filter output
 - **pytest gate**: `ch04_injection_tests.py` covers blocked and allowed scenarios across every component above
 

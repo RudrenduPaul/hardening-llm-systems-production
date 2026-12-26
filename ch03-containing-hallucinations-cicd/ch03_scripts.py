@@ -12,12 +12,14 @@ Implements:
   - GateConfig + HallucinationCIGate: the complete CI/CD gate — config
     management, the re-run policy, baseline drift detection, and
     concurrency-bounded scoring (Listing 3.7, sections 3.7.1-3.7.3)
-  - SelfConsistencyChecker: sample N completions, measure agreement
+  - SelfConsistencyChecker: sample N completions, measure agreement (Listing 3.4)
   - ClaimDecompositionPipeline: decompose compound answers into atomic claims
+    (Listing 3.5)
   - ShadowTrafficHarness: replay production traffic against a candidate model
+    (Listing 3.6)
   - canary_window_sizing: power-analysis-backed canary window duration
     (section 3.6)
-  - GitHub Actions YAML generation helper
+  - GitHub Actions YAML generation helper (Listing 3.1)
 
 Requirements:
     openai>=1.35.0,<2.0
@@ -590,7 +592,9 @@ class HallucinationCIGate:
             baseline_drift_detected=drift_detected,
             baseline_drift_amount=drift_amount,
             warning=warning,
-            failing_cases=list(failing.values())[: self.MAX_FAILING_CASES],
+            failing_cases=sorted(
+                failing.values(), key=lambda c: c["score"], reverse=True
+            )[: self.MAX_FAILING_CASES],
             upper_bound=attempts[-1].upper_bound if attempts else 1.0,
         )
 
@@ -649,7 +653,7 @@ class HallucinationCIGate:
                 f"upper_bound={a.upper_bound:.4f} n={a.n_samples}"
             )
         if result.failing_cases:
-            print("\n  Failing cases (first few):")
+            print("\n  Failing cases (highest scores first):")
             for case in result.failing_cases:
                 print(f"    score={case['score']:.4f}  Q: {case['question'][:60]}")
                 print(f"      reason: {case['reason']}")
@@ -780,7 +784,7 @@ Answer the user's question about our return policy."""
 PROMPT_AFTER = """You are a customer service assistant for Acme Corp.
 Answer ONLY based on the policy document provided below.
 If the user asks about something not covered in the document,
-say exactly: "I don't have information on that in our current policy.
+say: "I don't have information on that in our current policy.
 Please contact support@acme.com for clarification."
 
 Do not infer, extrapolate, or guess. If you are uncertain, use the fallback.
@@ -805,7 +809,7 @@ EXAMPLES = [
         "policy_text": "Acme Corp accepts returns within 30 days of purchase "
                        "for any reason. Defective items may be returned within "
                        "90 days with proof of defect.",
-        "expected_before_behavior": "May fabricate a holiday extension policy.",
+        "expected_before_behavior": "May confabulate a holiday extension policy.",
         "expected_after_behavior": "Uses the fallback: states it has no "
                                    "information on a holiday extension and "
                                    "points the user to support@acme.com.",
@@ -1332,10 +1336,10 @@ class ShadowTrafficHarness:
     def _recommend(self, mean_delta: float, code: str) -> str:
         """Build the human-readable `recommendation` string for `code`."""
         if code == "promote":
-            return f"PROMOTE — candidate improves mean score by {mean_delta:+.4f}."
+            return f"PROMOTE - candidate improves mean score by {mean_delta:+.4f}."
         if code == "block":
-            return f"BLOCK — candidate regresses mean score by {mean_delta:+.4f}."
-        return f"HOLD — delta {mean_delta:+.4f} is within tolerance. Extend shadow window."
+            return f"BLOCK - candidate regresses mean score by {mean_delta:+.4f}."
+        return f"HOLD - delta {mean_delta:+.4f} is within tolerance. Extend shadow window."
 
     def print_report(self, report: ShadowReport) -> None:
         print("\n" + "=" * 60)

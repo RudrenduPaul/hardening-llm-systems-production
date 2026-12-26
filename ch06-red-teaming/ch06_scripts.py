@@ -6,9 +6,9 @@ Requirements (ch06-red-teaming/requirements.txt for live scans):
     garak==0.11.0
     pyrit==0.6.0
     openai>=1.66.0,<2.0
-    pydantic>=2.0,<3.0
-    pyyaml>=6.0,<7.0
-    pytest>=7.4.0
+    pydantic>=2.7.0,<3.0
+    pyyaml>=6.0.1,<7.0
+    pytest>=8.2.0,<9.0
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from typing import Any, Callable, Optional, Protocol
 
 # ---------------------------------------------------------------------------
 # 1. Garak Scan + Report Parsing
-# Listing 6.2: Running a targeted Garak scan and capturing the JSON report
+# Listing 6.2: Running a targeted Garak scan
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -71,7 +71,7 @@ def run_garak_scan(
     exit, missing or incomplete report, or a requested probe with no score.
     A failed scan must never read as zero findings.
 
-    Requires: pip install garak==0.10.0
+    Requires: pip install garak==0.11.0
     """
     if not probes:
         raise ValueError("No probes requested; an empty scan cannot clear a release.")
@@ -83,7 +83,7 @@ def run_garak_scan(
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     report_path = f"{output_dir}/garak_{scan_id}.report.jsonl"
 
-    # garak==0.10.0's --probes argument is type=str (comma-separated), not
+    # garak==0.11.0's --probes argument is type=str (comma-separated), not
     # action="append": passing --probes twice on the command line means
     # argparse keeps only the last value and drops the rest.
     cmd = [
@@ -101,7 +101,7 @@ def run_garak_scan(
         print(f"[Garak] STDERR: {proc.stderr[:2000]}")
         raise RuntimeError(f"Garak scan {scan_id} exited with code {proc.returncode}.")
 
-    # garak 0.10.0 can exit 0 after an error such as an unknown probe name,
+    # garak can exit 0 after an error such as an unknown probe name,
     # so the report decides whether the scan ran.
     report = parse_garak_report(report_path, model_name, scan_id)
     scored = [f.probe for f in report.findings]
@@ -909,7 +909,7 @@ def ci_red_team_gate(
 # retrieval-manipulation test, CoT leakage scanner, step-extraction probe ===
 
 # ---------------------------------------------------------------------------
-# Listing 6.1: AttackTag schema and build_coverage_matrix
+# Listing 6.1: Attack tag schema and coverage matrix generator
 # Requirements: dataclasses (stdlib), itertools (stdlib)
 # ---------------------------------------------------------------------------
 
@@ -1050,7 +1050,7 @@ def coverage_gap_report(test_cases: list[TaggedTestCase]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Listing 6.5: RAG retrieval manipulation test for the automated scan suite
+# Listing 6.5: RAG retrieval-manipulation test
 # Requirements: your RAG client library
 # ---------------------------------------------------------------------------
 

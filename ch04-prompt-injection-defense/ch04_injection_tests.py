@@ -1,5 +1,5 @@
 
-"""ch04_injection_tests.py — CI regression suite for Chapter 4 defenses."""
+"""ch04_injection_tests.py — Listing 4.8: CI regression suite for prompt injection defenses."""
 import importlib.util
 
 import pytest

@@ -32,7 +32,7 @@ Secure a Retrieval-Augmented Generation pipeline against namespace collision, cr
 pip install -c ../constraints.txt numpy matplotlib pytest langchain-core beautifulsoup4 haystack-ai trafilatura
 ```
 
-> **No live Pinecone required**: all notebook demos use an in-memory stub client. Set `PINECONE_API_KEY` in `.env` for live execution.
+> **No live Pinecone required**: all notebook demos use an in-memory stub client. For live execution, export `PINECONE_API_KEY` and `OPENAI_API_KEY` in your shell.
 
 ## Key concepts
 

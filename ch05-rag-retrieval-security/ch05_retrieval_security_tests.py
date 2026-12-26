@@ -154,6 +154,20 @@ def test_tenant_scoped_client_strips_cross_tenant_leakage(monkeypatch):
     assert result.filtered_count == 1, 'post-filter should have caught the tenant-b match'
 
 
+@pytest.mark.parametrize('caller, other', [('tenant-a', 'tenant-b'), ('tenant-b', 'tenant-a')])
+def test_tenant_scoped_client_isolates_each_tenant(monkeypatch, caller, other):
+    """Section 5.9.1: every fixture tenant gets zero documents from the other."""
+    client = TenantScopedPineconeClient(api_key='test-key', index_name='test-index')
+    mixed = [{'metadata': {'tenant_id': t}} for t in ('tenant-a', 'tenant-b')]
+    monkeypatch.setattr(client, '_get_index', lambda: StubTenantIndex(mixed))
+
+    result = client.query(tenant_id=caller, query_vector=[0.1] * 8, top_k=5)
+
+    assert [m['metadata']['tenant_id'] for m in result.matches] == [caller]
+    assert other not in str(result.matches)
+    assert result.filtered_count == 1
+
+
 def test_tenant_scoped_client_rejects_path_traversal_tenant_id():
     client = TenantScopedPineconeClient(api_key='test-key', index_name='test-index')
     with pytest.raises(ValueError):

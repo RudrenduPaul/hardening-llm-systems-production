@@ -21,7 +21,7 @@ Requirements:
     scikit-learn>=1.5.0,<2.0
     scipy>=1.13.0,<2.0
     numpy>=1.26.4,<2.0
-    bert-score>=0.3.13,<1.0
+    bert-score>=0.3.13,<0.4
     torch>=2.0.0,<3.0
     datasets>=2.20.0,<4.0
     openai>=1.35.0,<2.0
@@ -419,7 +419,7 @@ def score_hallucination_deepeval(
     user_input: str,
     actual_output: str,
     context_documents: list[str],
-    threshold: float = 0.7,
+    threshold: float = 0.5,
 ) -> dict:
     """
     Score a single LLM response for hallucination using deepeval.

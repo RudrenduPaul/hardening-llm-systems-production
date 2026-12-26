@@ -64,7 +64,7 @@ def call_tool_with_enforcement(tool_name: str, arguments: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 1. MCP Tool Definition Validator (Pydantic)
+# 1. Listing 4.1: MCP tool definition validator
 # ---------------------------------------------------------------------------
 
 class ParameterSchema(BaseModel):
@@ -325,7 +325,7 @@ FINANCIAL_REPORTING_PERMISSIONS = PermissionSet(
 
 
 # ---------------------------------------------------------------------------
-# 4. Privilege-Scoped LLM Client (OAuth-style Scope Tokens)
+# 4. Listing 4.2: Privilege-scoped LLM client wrapper
 # ---------------------------------------------------------------------------
 
 class ScopeToken:
@@ -433,7 +433,7 @@ class PrivilegeScopedLLMClient:
 
 
 # ---------------------------------------------------------------------------
-# 5. Output Filter with Exfiltration Detection
+# 5. Listing 4.3: Output filter with exfiltration detection
 # ---------------------------------------------------------------------------
 
 # URL pattern: catches http/https URLs including those with encoded characters
@@ -569,7 +569,7 @@ class OutputExfiltrationFilter:
 
 
 # ---------------------------------------------------------------------------
-# 6. Blast-Radius Limiter (Rate Limiting + Confirmation Gates)
+# 6. Listing 4.4: Blast-radius limiter for tool-using agents
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -639,7 +639,7 @@ class BlastRadiusLimiter:
 
 
 # ---------------------------------------------------------------------------
-# 7. CaMeL-Inspired Capability-Token Wrapper
+# 7. Listing 4.5: Simplified capability-token wrapper
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -714,7 +714,7 @@ class CapabilityRuntime:
 
 
 # ---------------------------------------------------------------------------
-# 8. Detection Pipeline: LLM Guard + Pattern Matching
+# 8. Listing 4.6: Injection detection pipeline
 # ---------------------------------------------------------------------------
 
 @dataclass

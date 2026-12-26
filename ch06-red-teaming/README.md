@@ -30,7 +30,7 @@ Build an automated red-team pipeline combining Garak (probe-based scanning), PyR
 
 ## Not included
 
-No many-shot jailbreaking payloads are in this folder. Pass your own faux turns from a private corpus to `sweep_many_shot_asr` (section 6.7.3).
+No many-shot jailbreaking payloads are in this folder. Pass your own faux turns from a private corpus to `sweep_many_shot_asr` (section 6.7.4).
 
 ## Prerequisites
 
