@@ -74,7 +74,7 @@ def run_garak_scan(
     Requires: pip install garak==0.11.0
     """
     if not probes:
-        raise ValueError("No probes requested; an empty scan cannot clear a release.")
+        raise RuntimeError("No probes requested; an empty scan cannot clear a release.")
     scan_id = str(uuid.uuid4())[:8]
     if output_dir is None:
         output_dir = tempfile.mkdtemp(prefix="garak-reports-")
