@@ -900,21 +900,26 @@ class SelfConsistencyChecker:
         ConsistencyResult with responses, majority answer, and agreement rate.
         """
         fn = completion_fn or self._get_completion_fn()
-        responses = []
+        responses, answered = [], []
         for _ in range(self.n_samples):
             try:
                 resp = fn(question, system_prompt, self.model, self.temperature)
-                responses.append(resp.strip())
+                answered.append(resp.strip())
+                responses.append(answered[-1])
             except Exception as exc:
                 responses.append(f"[ERROR: {exc}]")
 
-        majority, agreement_rate = self._compute_majority(responses)
+        # A failed call is not a vote: it lowers agreement, never raises it.
+        majority, agreement_rate = "", 0.0
+        if answered:
+            majority, share = self._compute_majority(answered)
+            agreement_rate = round(share * len(answered)) / len(responses)
         return ConsistencyResult(
             question=question,
             responses=responses,
             majority_answer=majority,
             agreement_rate=round(agreement_rate, 4),
-            consistent=agreement_rate >= self.min_agreement,
+            consistent=bool(answered) and agreement_rate >= self.min_agreement,
             min_agreement=self.min_agreement,
         )
 

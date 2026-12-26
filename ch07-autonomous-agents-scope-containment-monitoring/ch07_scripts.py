@@ -1954,6 +1954,7 @@ except Exception:  # a broken install can raise more than ImportError
     _otel_trace = None  # type: ignore
 
 import functools as _functools
+import inspect
 
 
 def trace_agent_step(
@@ -2003,7 +2004,30 @@ def trace_agent_step(
                     output_repr = redactor(str(result))[:500]
                     span.set_attribute("llm.output_preview", output_repr)
                 return result
-        return wrapper
+        if not inspect.iscoroutinefunction(func):
+            return wrapper
+
+        # An async call must be awaited inside the span, or the span records
+        # a coroutine object and a latency of zero.
+        @_functools.wraps(func)
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            ctx_id = task_context_id or str(uuid.uuid4())
+
+            if not _OTEL_AVAILABLE:
+                return await func(*args, **kwargs)
+
+            tracer = _otel_trace.get_tracer("agent.llm.calls", "1.0.0")
+            with tracer.start_as_current_span(f"llm_call.{func.__name__}") as span:
+                span.set_attribute("task_context_id", ctx_id)
+                if args and redactor is not None:
+                    span.set_attribute("llm.input_preview", redactor(str(args[0]))[:500])
+                start = time.time()
+                result = await func(*args, **kwargs)
+                span.set_attribute("llm.latency_ms", round((time.time() - start) * 1000, 1))
+                if result is not None and redactor is not None:
+                    span.set_attribute("llm.output_preview", redactor(str(result))[:500])
+                return result
+        return async_wrapper
     return decorator
 
 
