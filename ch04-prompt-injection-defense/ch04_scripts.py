@@ -320,7 +320,7 @@ CUSTOMER_SUPPORT_PERMISSIONS = PermissionSet(
 FINANCIAL_REPORTING_PERMISSIONS = PermissionSet(
     allowed_reads=("/ledger/", "/reports/drafts/"),
     allowed_writes=("/reports/drafts/",),
-    description="Financial reporting agent: writes draft reports, never the ledger itself.",
+    description="Financial reporting agent: writes draft reports, not the ledger itself.",
 )
 
 

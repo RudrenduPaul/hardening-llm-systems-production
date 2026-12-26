@@ -305,8 +305,9 @@ if _PYDANTIC_AVAILABLE:
         baseline_drift_threshold: float = 0.02  # Alert if rate shifts > 2pp
         baseline_file: str = ".hallucination_baseline.json"
         golden_dataset: str = "data/golden_dataset_ci.jsonl"
-        model: str = "gpt-4o-mini"
-        judge_model: str = "gpt-4o-mini"
+        # golden_dataset and judge_model are informational; the gate reads neither
+        model: str = "gpt-4o-mini-2024-07-18"
+        judge_model: str = "gpt-4o-mini-2024-07-18"
         report_path: str = "reports/gate_report.json"
 
 else:
@@ -329,8 +330,9 @@ else:
         baseline_drift_threshold: float = 0.02  # Alert if rate shifts > 2pp
         baseline_file: str = ".hallucination_baseline.json"
         golden_dataset: str = "data/golden_dataset_ci.jsonl"
-        model: str = "gpt-4o-mini"
-        judge_model: str = "gpt-4o-mini"
+        # golden_dataset and judge_model are informational; the gate reads neither
+        model: str = "gpt-4o-mini-2024-07-18"
+        judge_model: str = "gpt-4o-mini-2024-07-18"
         report_path: str = "reports/gate_report.json"
 
 

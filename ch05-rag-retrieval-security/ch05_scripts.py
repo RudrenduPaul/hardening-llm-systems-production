@@ -350,6 +350,7 @@ class EmbeddingAnomalyDetector:
         norms = [float(np.linalg.norm(e)) for e in embeddings]
         if not all(math.isfinite(n) for n in norms):
             raise ValueError("Calibration embeddings must contain only finite values")
+        self._norms.clear()  # a re-fit starts from the new corpus only
         self._norms.extend(norms)
         self._recompute_fence()
         self._ceiling = self._fence_upper
@@ -885,7 +886,7 @@ def check_score_distribution(
 # Sections 5.6.2 and 5.6.4: Agentic RAG Feedback-Loop Defense
 # ---------------------------------------------------------------------------
 
-# Reuse the detection patterns from chapter 4's injection pipeline
+# Patterns that suggest a steered follow-up; pair with chapter 4's detectors
 FOLLOW_UP_QUERY_PATTERNS = [
     re.compile(r"credential", re.IGNORECASE),
     re.compile(r"internal\s+configuration", re.IGNORECASE),

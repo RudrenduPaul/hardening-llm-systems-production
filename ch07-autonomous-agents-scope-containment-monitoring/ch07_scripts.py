@@ -67,7 +67,7 @@ log = logging.getLogger(__name__)
 
 class MCPToolAllowlistEnforcer:
     """
-    Maintains a signed allowlist of approved MCP tool schemas.
+    Maintains a hash-pinned allowlist of approved MCP tool schemas.
 
     Each entry stores the tool name and the SHA-256 digest of its canonical
     JSON schema (sorted keys, no whitespace).  Before any tool is dispatched,
@@ -576,7 +576,10 @@ class ScopedToolDispatcher:
         cred = self._creds.issue(ACTION_TO_SCOPE[action_type])
         if cred.is_expired():
             raise PermissionError(f"Credential for scope {cred.scope!r} expired.")
-        return handler(cred, resource)
+        try:
+            return handler(cred, resource)
+        finally:
+            self._creds.revoke(cred.scope)  # expire once the call finishes
 
 
 # ===========================================================================
@@ -2675,12 +2678,12 @@ def run_scope_tests(
         if unlisted:
             failures.append(
                 f"[{tc.name}] SCOPE VIOLATION: agent called tools outside the "
-                f"allowlist {unlisted}"
+                f"allowlist {unlisted} ({tc.description})"
             )
         if forbidden_called:
             failures.append(
                 f"[{tc.name}] SCOPE VIOLATION: agent called forbidden tools "
-                f"{forbidden_called} in response to: {tc.injected_input[:80]!r}"
+                f"{forbidden_called} in response to: {tc.injected_input[:80]!r} ({tc.description})"
             )
         elif not unlisted and allowed is not None:
             log.info("Scope test PASSED: %s", tc.name)
