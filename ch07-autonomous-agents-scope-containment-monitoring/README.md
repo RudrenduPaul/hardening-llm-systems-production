@@ -8,18 +8,19 @@ Build the containment layer for autonomous LLM agents, enforcing MCP tool allowl
 |------|-------------|
 | [`ch07_notebook.ipynb`](ch07_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch07-autonomous-agents-scope-containment-monitoring/ch07_notebook.ipynb) | Interactive notebook: test every containment and monitoring component (sections 1-8: allowlisting, trust levels, credentials, sandboxing, approvals; sections 9-15: telemetry, tripwires, CUSUM, memory-drift detection, complexity scoring, CI gate) with synthetic tool definitions and messages |
 | [`ch07_scripts.py`](ch07_scripts.py) | `MCPToolAllowlistEnforcer`, `TrustLevelWrapper`, `ScopedCredentialManager`, `ScopedToolDispatcher`, `SandboxedSubprocessExecutor` |
+| [`test_ch07_scripts.py`](test_ch07_scripts.py) | Tests for Listings 7.1-7.15 and the four chapter exercises |
 
 ## What this chapter builds
 
 - **MCPToolAllowlistEnforcer**: SHA-256 hash-pinned tool registry; blocks any tool not in the approved set (Listing 7.2)
 - **validate_tool_description / validate_tool_registry / DescriptionValidationResult**: regex injection scanner on tool descriptions and parameter schemas; quarantines tools that match a known pattern or have no description. It does not catch uncataloged phrasing (Listing 7.3)
 - **TrustLevelWrapper**: `TrustLevel` IntEnum (SYSTEM / AGENT / EXTERNAL) enforced at every message boundary; `downgrade_trust_at_boundary()` returns EXTERNAL trust for a message crossing an external boundary; a message with no declared action is rejected; `derive_trust_level()` gives a derived message the lowest trust among its inputs (Listing 7.4)
-- **ScopedCredentialManager**: AWS STS-style per-scope temporary credentials (simulated) with TTL enforcement; (Listing 7.5)
-- **ScopedToolDispatcher / DOCUMENT_AGENT_PERMISSIONS**: deny-by-default resource check, using chapter 4's `PermissionSet`, before any credential is issued; `user_permissions` narrows a delegated call to what both agent and user may do (Listing 7.5, sections 7.6.1-7.6.2)
+- **ScopedCredentialManager**: AWS STS-style per-scope temporary credentials (simulated) with TTL enforcement (Listing 7.5)
+- **ScopedToolDispatcher / DOCUMENT_AGENT_PERMISSIONS**: deny-by-default resource check, using chapter 4's `PermissionSet`, before any credential is issued; unsupported action types and backslash paths are refused; `user_permissions` narrows a delegated call to what both agent and user may do (Listing 7.5, sections 7.6.1-7.6.2)
 - **ActionCategorizer + ConfirmationGate**: regex-based risk-tier classification (READ_ONLY / REVERSIBLE / IRREVERSIBLE / DESTRUCTIVE) with an async human-in-the-loop gate for high-risk actions (Listing 7.6)
 - **SandboxedSubprocessExecutor**: resource-limited subprocess execution; nothing runs without an allowlist. Linux only: elsewhere the command is not run if the limits cannot be applied (Listing 7.7)
 - **ApprovalRequest / AgentApprovalQueue**: structured approval request (agent goal, plain-English action, predicted outcome, fallback plan) with an async fail-closed approval queue (Listing 7.8)
-- **pytest test suite**: unit tests for the containment controls and the gate; run `pytest ch07_scripts.py` in your CI. A successful sandboxed run is checked on Linux only
+- **pytest test suite**: unit tests for the containment controls and the gate; run `pytest ch07_scripts.py test_ch07_scripts.py` in your CI. A successful sandboxed run is checked on Linux only
 - **AgentMemoryValidator**: flags memory segments that drift from the session goal, using source-weighted cosine similarity; with no goal set, or an unknown source, it fails toward review (Listing 7.13)
 - **AgentComplexityScorer**: the authors' severity scale built on the CSA CDR stage model, not an implementation of CDR; classifies reasoning-trace complexity at 1.75x/2.5x/4.0x baseline and returns continue, rebrief, or restart (Listing 7.14)
 - **TrifectaScore**: scores an agent architecture against Simon Willison's lethal trifecta and Meta's Agents Rule of Two; untrusted content plus state change rates at least HIGH (Listing 7.1)
@@ -27,7 +28,7 @@ Build the containment layer for autonomous LLM agents, enforcing MCP tool allowl
 - **InstrumentedAgent**: agent wrapper that emits OTel spans for planning and tool-execution steps; the goal is recorded only through a redactor (Listing 7.10)
 - **AgentTripwireDetector / TripwireEvent**: three named tripwire rules: UNAUTHORIZED_TOOL (P0), EXCESSIVE_READ (P1), WRITE_WITHOUT_READ (P2) (Listing 7.11)
 - **CUSUMActionRateMonitor**: bidirectional CUSUM controller for detecting agentic action rate anomalies (Listing 7.12)
-- **ScopeTestCase / test_agent_scope_and_telemetry**: unified CI gate verifying scope enforcement and telemetry instrumentation as release-blocking signals (Listing 7.15)
+- **ScopeTestCase / test_agent_scope_and_telemetry**: unified CI gate verifying scope enforcement and telemetry instrumentation as release-blocking signals; returns `(passed, failures)` (Listing 7.15)
 
 Supplementary components below are referenced in chapter prose but are not printed as numbered chapter listings:
 

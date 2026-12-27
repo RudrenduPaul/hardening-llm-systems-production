@@ -125,7 +125,7 @@ jobs:
           python -m pytest ch05-rag-retrieval-security/ch05_retrieval_security_tests.py -v --tb=short
           python -m pytest ch06-red-teaming/ch06_redteam_ci_tests.py -v --tb=short
           python -m pytest ch06-red-teaming/test_ch06_scripts.py -v --tb=short
-          python -m pytest ch07-autonomous-agents-scope-containment-monitoring/ch07_scripts.py -v --tb=short
+          python -m pytest ch07-autonomous-agents-scope-containment-monitoring/ch07_scripts.py ch07-autonomous-agents-scope-containment-monitoring/test_ch07_scripts.py -v --tb=short
           python -m pytest ch08-pii-memorization-right-to-erasure/ch08_scripts.py -v --tb=short
           python -m pytest ch09-bias-harmful-output-content-safety/test_ch09_scripts.py -v --tb=short
           python -m pytest ch11-hardening-stack-pr-gate/test_ch11_scripts.py -v --tb=short
