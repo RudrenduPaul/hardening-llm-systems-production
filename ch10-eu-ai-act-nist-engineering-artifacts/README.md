@@ -6,36 +6,45 @@ Generate the Annex IV technical documentation required by the EU AI Act for high
 
 | File | Description |
 |------|-------------|
-| [`ch10_notebook.ipynb`](ch10_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch10-eu-ai-act-nist-engineering-artifacts/ch10_notebook.ipynb) | Interactive notebook: generate Annex IV document, map NIST controls, export compliance package |
-| [`ch10_scripts.py`](ch10_scripts.py) | `AnnexIVPackage`, `NISTAI6001Tracker`, `ProvenanceRecord`/`create_provenance_record`, `TamperEvidentAuditLog`, `generate_dual_framework_report` |
+| [`ch10_notebook.ipynb`](ch10_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch10-eu-ai-act-nist-engineering-artifacts/ch10_notebook.ipynb) | Executed walkthrough of Listings 10.1 to 10.14 |
+| [`ch10_scripts.py`](ch10_scripts.py) | Code behind Listings 10.1 to 10.14; run it directly for an offline demo |
+| [`test_ch10_scripts.py`](test_ch10_scripts.py) | pytest regression suite |
 | [`sample-audit-log.jsonl`](sample-audit-log.jsonl) | Three-entry hash-chained log for the section 10.10 integrity exercise |
 
 ## What this chapter builds
 
-- **AnnexIVPackage** (Listing 10.1): assembles the book's six-section Annex IV grouping into a structured package; `completeness_score()` checks both field population and that the five referenced artifact files exist on disk and are not empty. The grouping is not Annex IV numbering: sections 1 to 3 serve points 1 to 3, section 4 serves point 5, section 5 serves point 6, and section 6 has no single point
-- **check_annex_iv_completeness()** (Listing 10.2): CI/CD gate that `sys.exit(1)`s a merge or deploy when required fields are missing, referenced artifacts aren't on disk, or the completeness score is below the threshold
-- **create_provenance_record()** / **ProvenanceRecord** (Listing 10.3): HMAC-SHA256-signed record linking a model output to its model version, prompt template version, and input/output hashes; `verify_provenance_record()` re-derives the signature to detect tampering
-- **TamperEvidentAuditLog** (Listing 10.4): append-only, chained-hash audit log; `verify_integrity()` returns `{"status": "broken", "broken_at_entry": N}` pointing at the first tampered entry. Pass a head hash you stored elsewhere as `expected_head` to detect trailing-entry deletion or a rebuilt chain from a fresh process
-- **NistTriageReport** (Listing 10.4b): holds your selection of actions informed by NIST AI 600-1 (section 10.5.1); `gap_summary()` is the sprint backlog, ranked by priority and then complexity
-- **NISTAI6001Tracker** (Listing 10.5): tracks per-control implementation status and evidence paths; `gap_report()` returns a coverage percentage plus the list of open gaps
-- **generate_dual_framework_report()** (Listing 10.6): merges Annex IV completeness and NIST coverage into one report with an `overall_status` field (80% NIST coverage threshold, counting only controls with an evidence path, and at least one such control for every cross-referenced category)
-- **IncidentEscalation** (Listing 10.7): tracks the standard 15-day EU AI Act Article 73 notification timeline (for the 2-day and 10-day windows, adjust `PHASE_SLA_HOURS`; the default 120-hour legal review target is later than the 2-day limit); emits `sla_status()` for monitoring dashboards showing breached (including completed late), warning, ok, and complete phases
-- **Article73NotificationPackage** (Listing 10.8): serializes the internal 72-hour and 15-day documentation packages (Article 73 sets no 72-hour deadline) with `is_72h_complete()` and `is_15d_complete()` completeness flags; `days_until_deadline()` drives daily alerting for the 15-day limit only
-- **PostMarketMonitoringReport** (Listing 10.9): monthly EU AI Act post-market monitoring report; `requires_regulatory_notification()` flags any P0 incident for legal review
-- **ContainmentRunbook** (Listing 10.10): executes the four automated runbook steps of section 10.8.1, separate from the on-call procedure in section 10.8.3 (fallback routing, memory freeze, credential revocation, state snapshot) with independent `try/except` per step; produces a `fully_contained` flag without aborting on partial failure
-- **IncidentCapture** (Listing 10.11): automated P0/P1 state capture tool; packages the tripwire event, action log tail, and memory snapshot into a single JSON artifact using only the standard library; call `register_state_provider()` before using it as the runbook's state capture
-- **annex_iv_ci_gate()** (Listing 10.12): merge-blocking CI/CD signal #10; checks Annex IV package completeness, model-version match (and system version when `current_system_version` is given), and artifact freshness; each artifact needs a recorded generation time (`artifact_generated_at`, or `generated_at` inside a JSON artifact)
-- **IncidentClassifier** (described in section 10.8.2; not yet assigned a listing number in the manuscript): classifies incidents as P0/P1/P2 using chapter 7 telemetry fields (`tripwire_fired`, `cusum_alert`, `cognitive_degradation_level`); flags P0 for Article 73 legal review (it does not decide whether the Act applies); returns `ClassificationResult` with rationale and SLA target
+- **ANNEX_IV_ARTIFACT_MAP** and **generate_annex_iv_index()** (Listing 10.1): one inventory of 27 required artifacts in six sections, shared by the package, the checker, and the CI gate. The index reports missing, stale, and invalid files. `RiskClassificationRecord` and `ChangeImpactRecord` write the signed classification and change-impact records
+- **AnnexIVPackage** (Listing 10.2): paths, SHA-256 digests, and metadata for the package; `completeness_score()` returns a score, `ready_for_audit`, and the gaps; `sign_and_anchor()` signs the package
+- **check_annex_iv_completeness()** (Listing 10.3): standalone checker over the saved package JSON. Invalid content fails at any threshold
+- **create_provenance_record()** (Listing 10.4): signed record with salted input and output hashes, sorted document IDs, tool calls, and guardrail decisions. Returns a `ProvenanceBundle` (record plus salts). HMAC by default, Ed25519 or an external KMS/HSM signer optionally
+- **TamperEvidentAuditLog** (Listing 10.5): hash-chained log with `verify_integrity(expected_head=...)` and `seal_segment()`. Use a single writer or a sequencer service
+- **NistTriageReport** (Listing 10.6) and **NISTAI6001Tracker** (Listing 10.7): both load `CANONICAL_NIST_CONTROLS`, one catalog of 20 controls covering the 12 NIST AI 600-1 risk categories. A control counts only with an evidence path
+- **generate_dual_framework_report()** (Listing 10.8): `COMPLIANT` requires a complete Annex IV package, at least 80% control coverage, and all 12 categories covered. An engineering threshold, not a legal determination
+- **IncidentEscalation** (Listing 10.9): per-incident 2, 10, or 15 day budgets; `evaluate_regulatory_clocks()` lists overlapping EU reporting clocks
+- **Article73NotificationPackage** (Listing 10.10): 72-hour (internal target) and final completeness checks, `CorrectiveActionRecord` for Article 20, and paging until the notification is sent
+- **PostMarketMonitoringReport** (Listing 10.11): flags legal review on a potential serious incident or a bias gap above 0.10
+- **ContainmentRunbook** (Listing 10.12) with **IncidentClassifier**: four independent containment steps, and two-axis classification (operational P0 to P2, Article 3(49) harm)
+- **IncidentCapture** (Listing 10.13): standard-library state snapshot; register a state provider before using it as the runbook's step 4
+- **annex_iv_ci_gate()** (Listing 10.14): merge-blocking signal #10. Pass `current_model_version` from the deploy manifest or model registry
+
+## Rules the gate applies
+
+- Every key needs a file and a recorded generation time (`artifact_generated_at`, or `generated_at`, `signed_at`, `date`, or `captured_at` in a JSON file). The oldest recorded time or modification time counts, and the default limit is 30 days.
+- A signed, dated not-applicable JSON statement (`status`, `reason`, `signed_by`, `signed_at`) is accepted for keys without a schema.
+- `evaluation_results_path`, `red_team_report_path`, `risk_classification_record_path`, and `change_impact_record_path` must be JSON objects matching their schemas.
+- A change-impact record for a prompt, tool, or intended-use change names the assessed model in `model_version`.
 
 ## Prerequisites
 
+Python 3.10 or later. The core code uses the standard library.
+
 ```bash
-pip install 'pyyaml>=6.0.1,<7.0'
+pip install 'pyyaml>=6.0.1,<7.0' 'cryptography>=42.0'   # optional: YAML export, Ed25519
+pip install pytest
+pytest test_ch10_scripts.py
 ```
 
-> **No API key required**: this chapter uses only dataclasses, YAML, and cryptographic stdlib modules.
-
-`create_provenance_record()` and `verify_provenance_record()` read `PROVENANCE_SIGNING_KEY` (at least 32 characters) when no `signing_key` argument is passed, and raise if it is unset. The demo and notebook pass a throwaway key explicitly.
+> **No API key required.** `create_provenance_record()`, `sign_and_anchor()`, and signature checks read `PROVENANCE_SIGNING_KEY` (at least 32 characters) when no key is passed, and raise `ValueError` if it is unset or a placeholder. The demo and notebook generate a throwaway key.
 
 ## Key concepts
 
