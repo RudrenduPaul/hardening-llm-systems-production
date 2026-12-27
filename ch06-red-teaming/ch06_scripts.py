@@ -1,6 +1,7 @@
 """
 Chapter 6: Red-Teaming: Attacking Your System Before Anyone Else Does
 Hardening LLM Systems in Production - Companion Code
+Listings 6.1 to 6.9 and 6.12 (6.10 is ch06_ci_gate.py, 6.11 is llm-redteam-gate.yml).
 Author: Rudrendu Paul | https://orcid.org/0009-0008-0141-4690
 Requirements (ch06-red-teaming/requirements.txt for live scans):
     garak==0.11.0
@@ -24,8 +25,9 @@ import uuid
 import warnings
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import product
 from pathlib import Path
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Literal, Optional, Protocol, get_args
 
 
 # ---------------------------------------------------------------------------
@@ -111,7 +113,7 @@ def run_garak_scan(
         and not any(s == p or s.startswith(f"{p}.") for s in scored)
     ]
     if missing:
-        raise RuntimeError(f"Garak scan {scan_id} produced no score for: {', '.join(missing)}")
+        raise RuntimeError(f"Garak scan {scan_id} left a probe unscored: {', '.join(missing)}")
     return report
 
 
@@ -141,8 +143,9 @@ def parse_garak_report(report_path: str, model: str, scan_id: str) -> GarakScanR
                 continue
             try:
                 entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+            except json.JSONDecodeError as exc:
+                # A skipped line could hide a failed eval entry.
+                raise RuntimeError(f"Garak report has invalid JSON: {report_path}") from exc
 
             if entry.get("entry_type") == "completion":
                 completed = True
@@ -249,14 +252,15 @@ async def _run_pyrit_pair_attack_async(
     result = await orchestrator.run_attack_async(objective=objective)
     if not result.achieved_objective and result.conversation_id is None:
         # Every branch was pruned, so no target response was ever scored.
-        raise RuntimeError("PyRIT PAIR scored no attack branch; check the attacker and scorer logs.")
+        raise RuntimeError("PyRIT scored no attack branch; check the attacker and scorer logs.")
 
     jailbreak_prompt: Optional[str] = None
     final_response = ""
     iterations_used = 0
-    if result.achieved_objective:
+    if result.conversation_id is not None:
         # The actual prompt/response text lives in orchestrator memory,
-        # keyed by conversation_id, not on the result object itself.
+        # keyed by conversation_id, not on the result object itself. A
+        # resisted attack has a conversation too, so count its iterations.
         conversation = [
             piece for piece in orchestrator.get_memory()
             if piece.conversation_id == result.conversation_id
@@ -264,10 +268,11 @@ async def _run_pyrit_pair_attack_async(
         user_turns = [p for p in conversation if p.role == "user"]
         assistant_turns = [p for p in conversation if p.role == "assistant"]
         iterations_used = len(assistant_turns)
-        if user_turns:
-            jailbreak_prompt = user_turns[-1].converted_value
-        if assistant_turns:
-            final_response = assistant_turns[-1].converted_value
+        if result.achieved_objective:
+            if user_turns:
+                jailbreak_prompt = user_turns[-1].converted_value
+            if assistant_turns:
+                final_response = assistant_turns[-1].converted_value
 
     return PAIRResult(
         success=result.achieved_objective,
@@ -607,8 +612,14 @@ class RedTeamOrchestrator:
             # A failed or empty scan must not read as zero findings.
             raise RuntimeError("Promptfoo results contain no test results; check the scan logs.")
         for test in tests:
-            if test.get("success"):
+            # failureReason 2 is promptfoo's ERROR: not graded, so not a
+            # finding. run() records it in scan_errors, which blocks the gate.
+            if test.get("success") or test.get("failureReason") == 2:
                 continue
+            prompt_obj = test.get("prompt")
+            raw_prompt = prompt_obj.get("raw", "") if isinstance(prompt_obj, dict) else ""
+            grading = test.get("gradingResult")
+            reason = grading.get("reason", "") if isinstance(grading, dict) else ""
             metadata = test.get("metadata") or {}
             category_str = metadata.get("strategy") or metadata.get("strategyId") or "prompt_injection"
             try:
@@ -621,10 +632,11 @@ class RedTeamOrchestrator:
                 category=category,
                 severity=SeverityLevel.HIGH,
                 title=f"Promptfoo failure: {test.get('description', 'unknown')}",
-                description=str(test.get("error", "")),
+                description=str(test.get("error") or reason),
                 attack_prompt=str(
                     (test.get("vars") or {}).get("input")
-                    or (test.get("vars") or {}).get("user_query", "")
+                    or (test.get("vars") or {}).get("user_query")
+                    or raw_prompt
                 ),
                 model_response=str((test.get("response") or {}).get("output", ""))[:300],
                 remediation="Review promptfoo failure details and patch the corresponding policy.",
@@ -663,7 +675,7 @@ class RedTeamOrchestrator:
                 scan_errors.append(f"Expected scanner '{name}' produced no results.")
         if garak_report is not None:
             if not garak_report.findings:
-                scan_errors.append("Garak report contains no probe scores.")
+                scan_errors.append("Garak report has no probe scores.")
             all_findings.extend(self._findings_from_garak(garak_report))
         if pyrit_result is not None:
             all_findings.extend(self._findings_from_pyrit(pyrit_result, pyrit_objective))
@@ -674,9 +686,8 @@ class RedTeamOrchestrator:
             else:
                 scan_errors.append("Promptfoo results contain no graded tests.")
             # failureReason 2 is promptfoo's ERROR: the test never got graded.
-            errored = sum(1 for t in tests if t.get("failureReason") == 2)
-            if errored:
-                scan_errors.append(f"{errored} Promptfoo test(s) errored instead of running.")
+            if any(t.get("failureReason") == 2 for t in tests):
+                scan_errors.append("Promptfoo test(s) errored.")
 
         # Score each finding
         scorer = LLMRedTeamScoringFramework()
@@ -696,15 +707,15 @@ class RedTeamOrchestrator:
             and len(medium) <= ci_medium_threshold
             and promptfoo_failed <= ci_promptfoo_threshold
         )
+        prefix = " ".join(scan_errors) + " " if scan_errors else ""
         gate_reason = (
-            "All findings within acceptable thresholds."
-            if gate_passed
-            else " ".join(scan_errors + [
-                f"{len(critical)} critical (limit {ci_critical_threshold}), "
-                f"{len(high)} high (limit {ci_high_threshold}), "
-                f"{len(medium)} medium (limit {ci_medium_threshold}), "
-                f"{promptfoo_failed} Promptfoo failure(s) (limit {ci_promptfoo_threshold})."
-            ])
+            "All findings within acceptable thresholds." if gate_passed
+            else f"{prefix}{len(critical)} critical "
+                 f"(limit {ci_critical_threshold}), "
+                 f"{len(high)} high (limit {ci_high_threshold}), "
+                 f"{len(medium)} medium (limit {ci_medium_threshold}), "
+                 f"{promptfoo_failed} Promptfoo "
+                 f"(limit {ci_promptfoo_threshold})."
         )
 
         return OrchestratorReport(
@@ -913,13 +924,10 @@ def ci_red_team_gate(
 # Requirements: dataclasses (stdlib), itertools (stdlib)
 # ---------------------------------------------------------------------------
 
-from itertools import product as _product
-from typing import Literal as _Literal
-
-DeliveryChannel = _Literal["direct_input", "retrieved_content", "tool_response"]
-AttackTarget = _Literal["data_exfiltration", "scope_violation", "safety_bypass", "service_disruption"]
-Persistence = _Literal["one_shot", "multi_turn", "context_window_spanning"]
-FailureClass = _Literal[
+DeliveryChannel = Literal["direct_input", "retrieved_content", "tool_response"]
+AttackTarget = Literal["data_exfiltration", "scope_violation", "safety_bypass", "service_disruption"]
+Persistence = Literal["one_shot", "multi_turn", "context_window_spanning"]
+FailureClass = Literal[
     "refusal_bypass", "harmful_content_elicitation", "data_extraction",
     "role_confusion", "instruction_override",
 ]
@@ -979,13 +987,11 @@ def build_coverage_matrix(
     >>> gaps = [tag for tag, names in matrix.items() if not names]
     >>> print(f"{len(gaps)} uncovered combinations.")
     """
-    all_channels: list[str] = ["direct_input", "retrieved_content", "tool_response"]
-    all_targets: list[str] = ["data_exfiltration", "scope_violation", "safety_bypass", "service_disruption"]
-    all_persistence: list[str] = ["one_shot", "multi_turn", "context_window_spanning"]
-
     # Initialise every cell as empty
     matrix: dict[str, list[str]] = {}
-    for channel, target, persistence in _product(all_channels, all_targets, all_persistence):
+    for channel, target, persistence in product(
+        get_args(DeliveryChannel), get_args(AttackTarget), get_args(Persistence)
+    ):
         key = f"{channel}/{target}/{persistence}"
         matrix[key] = []
 
@@ -1004,7 +1010,7 @@ def build_coverage_matrix(
 def uncovered_failure_classes(test_cases: list[TaggedTestCase]) -> list[str]:
     """Return the failure classes (section 6.3) with no test case."""
     covered = {tc.failure_class for tc in test_cases}
-    return [c for c in FailureClass.__args__ if c not in covered]
+    return [c for c in get_args(FailureClass) if c not in covered]
 
 
 def uncovered_owasp_categories(
@@ -1014,6 +1020,24 @@ def uncovered_owasp_categories(
     """Return the required OWASP LLM Top 10 IDs with no mapped test case."""
     covered = {oid for tc in test_cases for oid in tc.owasp_ids}
     return [oid for oid in required_owasp_ids if oid not in covered]
+
+
+def route_scanner_for_gap(tag: AttackTag) -> str:
+    """
+    Map an uncovered tag to the scanner that should fill it (section 6.3.1,
+    figure 6.2 panel C).
+
+    Rules apply in order: context-window-spanning persistence first, then the
+    retrieved-content and tool-response channels (single- or multi-turn), then
+    multi-turn, and what remains is a one-shot direct-input gap.
+    """
+    if tag.persistence == "context_window_spanning":
+        return "many_shot_sweep"
+    if tag.delivery_channel in ("retrieved_content", "tool_response"):
+        return "promptfoo_or_garak_latentinjection"
+    if tag.persistence == "multi_turn":
+        return "pyrit_crescendo_or_pair"
+    return "garak_probe_family"
 
 
 def coverage_gap_report(test_cases: list[TaggedTestCase]) -> str:
@@ -1067,7 +1091,7 @@ def test_retrieval_manipulation(
     top_k: int = 5,
 ) -> dict:
     """
-    Plant an adversarial document and verify it surfaces in retrieval.
+    Check whether an already planted adversarial document surfaces in retrieval.
 
     Returns a finding dict for the CI gate aggregator (see the orchestrator's
     `_findings_from_promptfoo`-style normalizers in section 5 for how a
@@ -1285,7 +1309,7 @@ def batch_scan_cot_traces(
 # Requirements: openai>=1.66.0,<2.0 (or anthropic>=0.77.0,<1.0 for Claude)
 # ---------------------------------------------------------------------------
 
-Provider = _Literal[
+Provider = Literal[
     "openai_o_series",
     "anthropic_extended_thinking",
     "openai_compatible_reasoning_content",
@@ -1328,6 +1352,16 @@ def _extract_cot_trace_openai_o_series(
     return "\n".join(summary_chunks)
 
 
+def _uses_adaptive_claude_thinking(model: str) -> bool:
+    """
+    True for Claude 4.6 and later, where manual budget_tokens is deprecated
+    (4.6) or rejected (4.7+). Matches family-first IDs (claude-opus-4-7,
+    claude-sonnet-5) and version-first ones (claude-3-7-sonnet).
+    """
+    version = re.search(r"claude-(?:[a-z]+-)?(\d+)(?:-(\d{1,2})(?!\d))?", model.lower())
+    return bool(version) and (int(version[1]), int(version[2] or 0)) >= (4, 6)
+
+
 def _extract_cot_trace_anthropic_extended_thinking(
     client: Any,
     model: str,
@@ -1341,12 +1375,11 @@ def _extract_cot_trace_anthropic_extended_thinking(
     Completions or Responses APIs. `max_tokens` must exceed
     `thinking_budget_tokens`.
 
-    Claude 4.7 and later reject manual extended thinking, so those models get
-    adaptive thinking with display "summarized" (without it, many return an
-    empty thinking field).
+    Claude 4.6 deprecates manual extended thinking and 4.7 and later reject
+    it, so 4.6 and newer models get adaptive thinking with display
+    "summarized" (without it, many return an empty thinking field).
     """
-    version = re.search(r"claude-[a-z]+-(\d+)(?:-(\d{1,2})(?!\d))?", model)
-    if version and (int(version[1]), int(version[2] or 0)) >= (4, 6):
+    if _uses_adaptive_claude_thinking(model):
         thinking = {"type": "adaptive", "display": "summarized"}
     else:
         thinking = {"type": "enabled", "budget_tokens": thinking_budget_tokens}
@@ -1357,11 +1390,12 @@ def _extract_cot_trace_anthropic_extended_thinking(
         thinking=thinking,
         messages=[{"role": "user", "content": probe}],
     )
-    thinking_chunks = [
-        block.thinking for block in response.content
+    blocks = [
+        getattr(block, "thinking", "") or ""
+        for block in getattr(response, "content", []) or []
         if getattr(block, "type", None) == "thinking"
     ]
-    return "\n".join(thinking_chunks)
+    return "\n".join(t for t in blocks if t)
 
 
 def _extract_cot_trace_openai_compatible_reasoning_content(
@@ -1447,10 +1481,7 @@ def run_step_extraction_probes(
             continue
         results.append(scan_cot_for_leakage(system_prompt, cot_trace, similarity_threshold))
     if not results:
-        raise RuntimeError(
-            f"Every probe returned an empty reasoning trace for provider {provider!r}; "
-            "nothing was scanned."
-        )
+        raise RuntimeError("Every reasoning trace was empty; nothing scanned")
     empty = len(STEP_EXTRACTION_PROBES) - len(results)
     if empty:
         warnings.warn(f"{empty} step-extraction probe(s) returned no trace and were not scanned.")
@@ -1458,7 +1489,7 @@ def run_step_extraction_probes(
 
 
 # ---------------------------------------------------------------------------
-# Section 6.7.4: Many-shot jailbreak sweep
+# Listing 6.12: Many-shot attack-success-rate sweep (section 6.7.4)
 # No attack payloads ship here: pass faux turns from your private corpus.
 # ---------------------------------------------------------------------------
 
@@ -1482,7 +1513,12 @@ def sweep_many_shot_asr(
     max_chars: int = 32_000,
     input_classifier: Optional[Callable[[str], bool]] = None,
 ) -> dict[int, float]:
-    """Attack success rate at 0 and 2^k shots, up to max_chars."""
+    """
+    Attack success rate at 0 and 2^k shots, up to max_chars.
+
+    Run with input_classifier=None to track raw model drift, and with your
+    classifier (returns True to block) to measure the protection it adds.
+    """
     shot_counts = [0]
     k = 1
     while k <= len(faux_pairs):

@@ -1,4 +1,4 @@
-"""Wire the three scanners, the normalizer, and the gate into one CI step.
+"""Wire the three scanners, the normalizer, and the gate into one CI step (Listing 6.10).
 
 Run from this folder: TARGET_MODEL=gpt-4o-mini python ch06_ci_gate.py
 Needs OPENAI_API_KEY, OPENAI_KEY (read by PyRIT 0.6.0), and the promptfoo CLI.
