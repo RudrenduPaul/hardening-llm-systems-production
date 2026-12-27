@@ -22,8 +22,8 @@ Secure a Retrieval-Augmented Generation pipeline against namespace collision, cr
 | Listing 5.4, section 5.5.2 | `DefenseInDepthRetrievalPipeline`, `secure_retrieve`, `classify_query_intent` | `test_*pipeline*`, `test_injection_queries_are_blocked`, `test_secure_retrieve_*` |
 | Sections 5.6.2 and 5.6.4 | `validate_followup_query`, `agentic_retrieve_with_loop_defense` | `test_agentic_*` |
 | Listing 5.5, section 5.7.2 | `SanitizingDocumentLoader` (quarantines flagged documents by default) | `test_sanitizing_loader_*` |
-| Listing 5.6, section 5.7.3 | `InjectionPatternDetector`, `build_sanitizing_haystack_pipeline` | `test_haystack_pipeline_keeps_flagged_documents_out_of_the_store` |
-| Listing 5.7, section 5.8.2 | `CUSUMRetrievalMonitor` | none |
+| Listing 5.6, section 5.7.3 | `InjectionPatternDetector`, `build_sanitizing_haystack_pipeline` | `test_haystack_*` |
+| Listing 5.7, section 5.8.2 | `CUSUMRetrievalMonitor` | `test_cusum_retrieval_monitor_alerts_and_writes_jsonl` |
 | Listing 5.8, section 5.9 | `check_score_distribution` | the whole module, `test_score_distribution_*` |
 
 ## Prerequisites

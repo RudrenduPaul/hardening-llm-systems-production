@@ -612,9 +612,9 @@ REDACTION_PLACEHOLDER = "[REDACTED:INJECTION_PATTERN]"
 
 
 def strip_html(text: str) -> str:
-    """Remove all HTML tags and script content, return plain text."""
+    """Remove HTML tags, script/style blocks, and HTML comments."""
     try:
-        from bs4 import BeautifulSoup
+        from bs4 import BeautifulSoup, Comment
     except ImportError:
         raise RuntimeError(
             "beautifulsoup4 not installed. Run: pip install beautifulsoup4==4.12.3"
@@ -622,6 +622,8 @@ def strip_html(text: str) -> str:
     soup = BeautifulSoup(text, "html.parser")
     for tag in soup(["script", "style", "iframe", "object"]):
         tag.decompose()
+    for comment in soup.find_all(string=lambda s: isinstance(s, Comment)):
+        comment.extract()
     return soup.get_text(separator=" ", strip=True)
 
 
@@ -792,31 +794,43 @@ class CUSUMRetrievalMonitor:
         (acceptable_shift / 2) from the target.
     decision_threshold : float
         CUSUM accumulator value that triggers an alert.
-    alert_log_path : str
-        Path to write JSONL alert records.
+    alert_log_path : Optional[str]
+        Optional path to append JSONL alert records.
     """
 
     target_fraction: float = 0.10
     slack: float = 0.05
     decision_threshold: float = 5.0
-    alert_log_path: str = "retrieval_behavior_anomaly_log.jsonl"
+    alert_log_path: Optional[str] = None
     _cusum: float = field(default=0.0, init=False)
     sample_count: int = field(default=0, init=False)
 
-    def record_query(self, is_cross_category: bool) -> bool:
-        """Record one query's cross-category flag; return True if an alert fires."""
-        x = 1.0 if is_cross_category else 0.0
+    def record_query(
+        self,
+        is_cross_category: bool | float,
+        session_id: str = "unknown",
+    ) -> bool:
+        """
+        Record one query's cross-category flag (bool) or a window's
+        cross-category fraction (float); return True if an alert fires.
+        """
+        x = float(is_cross_category)
+        if not math.isfinite(x):
+            raise ValueError(f"is_cross_category must be finite: {is_cross_category!r}")
         self._cusum = max(0.0, self._cusum + (x - self.target_fraction) - self.slack)
         self.sample_count += 1
         alert = self._cusum > self.decision_threshold
         if alert:
-            self._write_alert()
+            self._write_alert(session_id)
             self._cusum = 0.0
         return alert
 
-    def _write_alert(self) -> None:
+    def _write_alert(self, session_id: str) -> None:
+        if not self.alert_log_path:
+            return
         record = {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "session_id": session_id,
             "cusum": self._cusum,
             "sample_count": self.sample_count,
             "target_fraction": self.target_fraction,
@@ -917,12 +931,12 @@ class AgenticRetrievalStep:
     step: int
     query: str
     doc_ids: list[str]
-    blocked: bool
-    block_reason: str
-    # Similarity score per doc_id (None when the retriever returns no score)
-    scores: list[Optional[float]] = field(default_factory=list)
+    # Similarity score by doc_id (a document with no score has no entry)
+    similarity_scores: dict[str, float]
     # Candidate documents in context when this step's query was generated
     source_doc_ids: list[str] = field(default_factory=list)
+    blocked: bool = False
+    block_reason: Optional[str] = None
 
 
 @dataclass
@@ -978,29 +992,31 @@ def agentic_retrieve_with_loop_defense(
     for step in range(1, max_steps + 1):
         if step > 1 and not validate_followup_query(query):
             trace.steps.append(AgenticRetrievalStep(
-                step, query, [], True,
-                "Follow-up query blocked: sensitive-topic pattern matched",
-                source_doc_ids=source_doc_ids,
+                step, query, [], {}, source_doc_ids, blocked=True,
+                block_reason="Follow-up query blocked: sensitive-topic pattern matched",
             ))
             trace.terminated_reason = "blocked_query"
             break
 
         docs = retrieve_fn(query)
         doc_ids = [_document_key(d) for d in docs]
-        scores = [_document_score(d) for d in docs]
+        scores = {
+            doc_id: score
+            for doc_id, score in zip(doc_ids, map(_document_score, docs))
+            if score is not None
+        }
 
         if seen_doc_ids.intersection(doc_ids):
             trace.steps.append(AgenticRetrievalStep(
-                step, query, doc_ids, True,
-                "Retrieval loop detected: document already seen this session",
-                scores, source_doc_ids,
+                step, query, doc_ids, scores, source_doc_ids, blocked=True,
+                block_reason="Retrieval loop detected: document already seen this session",
             ))
             trace.terminated_reason = "loop_detected"
             break
 
         seen_doc_ids.update(doc_ids)
         trace.steps.append(AgenticRetrievalStep(
-            step, query, doc_ids, False, "", scores, source_doc_ids,
+            step, query, doc_ids, scores, source_doc_ids,
         ))
 
         if followup_query_fn is None:
@@ -1040,8 +1056,8 @@ if _HAYSTACK_AVAILABLE:
     @_haystack_component
     class InjectionPatternDetector:
         """
-        Haystack component (listing 5.6): scan document content for injection
-        patterns before indexing.
+        Haystack component (listing 5.6): scan document content and string
+        metadata for injection patterns before indexing.
 
         Clean documents leave on the "documents" output. Flagged documents
         leave on "quarantined" with their content as received by this component
@@ -1060,8 +1076,13 @@ if _HAYSTACK_AVAILABLE:
             quarantined = []
             for doc in documents:
                 content = doc.content or ""
-                matched = detect_injection(content)
-                meta = dict(doc.meta)
+                meta = dict(doc.meta or {})
+                body_hits = detect_injection(content)
+                meta_hits = [
+                    pat for v in meta.values() if isinstance(v, str)
+                    for pat in detect_injection(v)
+                ]
+                matched = list(dict.fromkeys(body_hits + meta_hits))
                 if matched:
                     meta["injection_detected"] = True
                     meta["injection_patterns"] = matched
