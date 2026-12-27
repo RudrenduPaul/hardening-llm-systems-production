@@ -611,10 +611,7 @@ DOCUMENT_AGENT_PERMISSIONS = PermissionSet(
     allowed_reads=("documents/", "vendor_master/", "routing_queue/"),
     allowed_writes=("documents/", "routing_queue/"),
     allowed_network_calls=(),
-    description=(
-        "Document-processing agent: writes documents/ and routing_queue/, "
-        "reads vendor_master/ only."
-    ),
+    description="Document agent: vendor_master/ is read-only.",
 )
 
 
