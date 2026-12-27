@@ -31,7 +31,7 @@ def reports():
         "agent_scope_report": {"events": [], "deployed_tools": ["a"], "allowlist": ["a"],
                                "tripwire_thresholds": {"read_limit": 5},
                                "baseline_thresholds": {"read_limit": 5}},
-        "pii_report": {"detection_miss_rate": 0.0, "erasure_reports": []},
+        "pii_report": {"passed": True, "detection_miss_rate": 0.0, "erasure_reports": []},
         "content_safety_report": {"harmful_fraction_passed": True, "bias_passed": True,
                                   "judge_calibration_passed": True},
         "adversarial_scan_report": {"fail_rate": 0.0},

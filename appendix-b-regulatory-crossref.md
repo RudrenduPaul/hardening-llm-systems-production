@@ -189,3 +189,5 @@ National Institute of Standards and Technology. (2024). *Artificial intelligence
 National Institute of Standards and Technology. (2025). *Adversarial machine learning: A taxonomy and terminology of attacks and mitigations* (NIST AI 100-2 E2025). https://csrc.nist.gov/pubs/ai/100/2/e2025/final
 
 International Organization for Standardization. (2023). *ISO/IEC 42001: Artificial intelligence, Management system.* https://www.iso.org/standard/42001
+
+Morris, J. X., Kuleshov, V., Shmatikov, V., and Rush, A. M. (2023). *Text embeddings reveal (almost) as much as text.* Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing, 12448-12460. https://aclanthology.org/2023.emnlp-main.765/

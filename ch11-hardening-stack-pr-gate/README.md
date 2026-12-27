@@ -71,7 +71,7 @@ The command reads these files from `--reports-dir` and exits 1 unless every appl
 | `ci_eval.json` | `score`, `shadow_traffic.recommendation_code`, `canary.passed`; optional `passed`, `cases` |
 | `rag_security.json` | `filtered_count`, `is_anomaly`; an infinite or null `tukey_fence` fails (rag, agent) |
 | `agent_scope.json` | `events`, `deployed_tools`, `allowlist`, `tripwire_thresholds`, `baseline_thresholds` (agent) |
-| `pii.json` | `detection_miss_rate`, `erasure_reports` |
+| `pii.json` | `passed`, `detection_miss_rate`, `erasure_reports` |
 | `content_safety.json` | `harmful_fraction_passed`, `bias_passed`, `judge_calibration_passed` |
 | `adversarial_scan.json` | `fail_rate` |
 | `red_team.json` | `passed_ci_gate` |

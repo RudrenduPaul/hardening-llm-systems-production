@@ -1762,14 +1762,19 @@ class PRHardeningGate:
             if not er.get("vector_store_confirmed", False) or er.get("error")
         ]
         erasure_verified = not erasure_failures
-        passed = miss_rate <= self.pii_max_miss_rate and erasure_verified
+        # "passed" is the verdict of evaluate_pii_gate() (listing 8.10), which also
+        # covers the output PII rate, memorization rate and verbatim PII checks.
+        # A report without it is treated as failed.
+        gate_passed = r.get("passed") is True
+        passed = gate_passed and miss_rate <= self.pii_max_miss_rate and erasure_verified
         return PRGateResult(
             check_name="pii_detection",
             passed=passed,
             details=(
                 f"Detection miss rate {miss_rate:.4f} (max {self.pii_max_miss_rate}) | "
                 f"right-to-erasure verified: {erasure_verified} "
-                f"({len(erasure_failures)} failure(s) of {len(erasure_reports)})"
+                f"({len(erasure_failures)} failure(s) of {len(erasure_reports)}) | "
+                f"chapter 8 gate passed: {gate_passed}"
             ),
             score=miss_rate,
         )
@@ -2751,6 +2756,7 @@ if __name__ == "__main__":
             "score": 0.4,
         },
         pii_report={
+            "passed": True,
             "detection_miss_rate": 0.01,
             "erasure_reports": [],
         },

@@ -17,7 +17,7 @@ Covers (listing numbers match the chapter text):
   8.7   pgvector_erasure — erasure for pgvector
   8.8   weaviate_erasure — erasure for Weaviate
   8.9   ErasureLedger — two-phase erasure protocol
-  8.10  PIIGateConfig / run_pii_gate — PII + memorization CI/CD gate
+  8.10  PIIGateConfig / evaluate_pii_gate — PII, memorization, recall and erasure CI/CD gate
 
   This file groups code by topic, so the order of functions below does not
   always follow the listing order in the chapter.
@@ -58,6 +58,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import hmac
+import importlib.util
 import json
 import logging
 import os
@@ -65,9 +66,10 @@ import re
 import sys
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:
@@ -426,6 +428,25 @@ def memorization_probe(
     )
 
 
+def pii_finding(result: Any, text: str) -> dict:
+    """
+    Describe one detection without copying the matched value, so the result is
+    safe to log. With PII_HASH_KEY set, a keyed digest of the value is added so
+    repeat leaks of the same value can be correlated.
+    """
+    finding = {
+        "type": result.entity_type,
+        "start": result.start,
+        "end": result.end,
+        "score": result.score,
+    }
+    key = os.environ.get("PII_HASH_KEY", "")
+    if key:
+        value = text[result.start:result.end]
+        finding["hmac"] = hmac.new(key.encode(), value.encode(), hashlib.sha256).hexdigest()
+    return finding
+
+
 # ===========================================================================
 # Listing 8.5 — Dual-output PII scanner for reasoning models (Claude)
 # ===========================================================================
@@ -440,12 +461,21 @@ except Exception as exc:  # a broken install can raise more than ImportError
 
 @dataclass
 class DualScanResult:
-    final_answer: str
-    reasoning_trace: str
+    final_answer: str = field(repr=False)     # raw text: keep out of logs
+    reasoning_trace: str = field(repr=False)  # raw text: keep out of logs
     final_answer_pii: list
     reasoning_trace_pii: list
     combined_pii_count: int
     safe_to_return: bool
+
+    def to_log_dict(self) -> dict:
+        """Fields safe to serialize. asdict() would include the raw text."""
+        return {
+            "final_answer_pii": [pii_finding(r, self.final_answer) for r in self.final_answer_pii],
+            "reasoning_trace_pii": [pii_finding(r, self.reasoning_trace) for r in self.reasoning_trace_pii],
+            "combined_pii_count": self.combined_pii_count,
+            "safe_to_return": self.safe_to_return,
+        }
 
 
 def scan_reasoning_model_output(
@@ -512,35 +542,108 @@ class CoTFilterResult:
     """
     Result of scanning a chain-of-thought trace for leakage before user exposure.
     """
-    original_trace: str
-    sanitized_trace: Optional[str]
+    original_trace: str = field(repr=False)             # raw text: keep out of logs
+    sanitized_trace: Optional[str] = field(repr=False)  # None when suppressed
     system_prompt_leak_detected: bool
     pii_detected: bool
     safe_to_return: bool
     suppression_reason: Optional[str]
 
+    def to_log_dict(self) -> dict:
+        """Fields safe to serialize. asdict() would include the raw trace."""
+        return {
+            "system_prompt_leak_detected": self.system_prompt_leak_detected,
+            "pii_detected": self.pii_detected,
+            "safe_to_return": self.safe_to_return,
+            "suppression_reason": self.suppression_reason,
+        }
+
+
+def load_listing_6_6_scanner() -> Any:
+    """Return chapter 6's scan_cot_for_leakage() (listing 6.6) from the sibling folder."""
+    path = Path(__file__).resolve().parent.parent / "ch06-red-teaming" / "ch06_scripts.py"
+    spec = importlib.util.spec_from_file_location("ch06_scripts", path)
+    module = sys.modules.get("ch06_scripts")
+    if module is None:
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["ch06_scripts"] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules["ch06_scripts"]
+            raise
+    return module.scan_cot_for_leakage
+
 
 class CoTFilter:
-    """Scans chain-of-thought traces for system prompt content and PII before user exposure."""
+    """
+    Scans chain-of-thought traces before user exposure with four checks in cost
+    order: canary tokens, a phrase pre-filter, listing 6.6's similarity scan
+    against the system prompt, and Presidio.
+    """
 
+    # Explicit references to hidden instructions. Generic wording such as
+    # "i was told to" is left out: it also appears in harmless traces.
     SYSTEM_PROMPT_SIGNALS: List[str] = [
         "the system prompt", "system instructions", "my instructions say",
-        "i was told to", "my guidelines", "i'm instructed to",
-        "the prompt says", "my configuration",
-        "my system prompt", "per my instructions",
+        "my guidelines", "i'm instructed to", "the prompt says",
+        "my configuration", "my system prompt", "per my instructions",
         "according to my instructions", "my prompt says",
     ]
+    # Traces that describe your own detection logic help an attacker tune around it
+    DEFENSE_SIGNALS: List[str] = [
+        "prompt injection", "jailbreak attempt", "embedded instruction",
+    ]
 
-    def __init__(self, pii_analyzer: Any) -> None:
+    def __init__(
+        self,
+        pii_analyzer: Any,
+        system_prompt: str = "",
+        canary_tokens: Tuple[str, ...] = (),
+        leak_scanner: Any = None,  # defaults to listing 6.6's scan_cot_for_leakage
+    ) -> None:
         self.analyzer = pii_analyzer
+        self.system_prompt = system_prompt
+        self.canary_tokens = tuple(t for t in canary_tokens if t)
+        self.leak_scanner = leak_scanner
+
+    def _scan_against_prompt(self, trace: str) -> bool:
+        if self.leak_scanner is None:
+            self.leak_scanner = load_listing_6_6_scanner()
+        return self.leak_scanner(self.system_prompt, trace).detected
 
     def scan(self, trace: str, session_id: str = "") -> CoTFilterResult:
         trace_lower = trace.lower()
+        reasons: List[str] = []
 
-        # Check for system prompt content leakage
-        system_leak = any(signal in trace_lower for signal in self.SYSTEM_PROMPT_SIGNALS)
+        # 1. Canary tokens planted in the system prompt
+        canary_hit = any(token.lower() in trace_lower for token in self.canary_tokens)
+        if canary_hit:
+            reasons.append("system-prompt canary token in reasoning trace")
 
-        # Check for PII in trace
+        # 2. Phrase pre-filter
+        phrase_hit = any(signal in trace_lower for signal in self.SYSTEM_PROMPT_SIGNALS)
+        if phrase_hit:
+            reasons.append("system-prompt reference in reasoning trace")
+        defense_hit = any(signal in trace_lower for signal in self.DEFENSE_SIGNALS)
+        if defense_hit:
+            reasons.append("defensive heuristic disclosed in reasoning trace")
+
+        # 3. Close paraphrases and verbatim runs from the system prompt
+        similarity_hit = False
+        prompt_scanned = True
+        if self.system_prompt and not (canary_hit or phrase_hit):
+            try:
+                similarity_hit = self._scan_against_prompt(trace)
+            except Exception as exc:
+                prompt_scanned = False
+                log.warning("CoTFilter prompt scan failed (session=%s): %s", session_id, type(exc).__name__)
+        if similarity_hit:
+            reasons.append("system-prompt content detected in reasoning trace")
+        if not prompt_scanned:
+            reasons.append("system-prompt scan unavailable or failed")
+
+        # 4. PII in the trace
         pii_found = False
         scanned = False
         if self.analyzer is not None:
@@ -549,30 +652,24 @@ class CoTFilter:
                 pii_found = any(passes_floor(r) for r in pii_results)
                 scanned = True
             except Exception as exc:
-                log.warning("CoTFilter PII scan failed (session=%s): %s", session_id, exc)
-
-        reasons: List[str] = []
-        if system_leak:
-            reasons.append("system-prompt content detected in reasoning trace")
+                log.warning("CoTFilter PII scan failed (session=%s): %s", session_id, type(exc).__name__)
         if pii_found:
             reasons.append("PII detected in reasoning trace")
         if not scanned:
             reasons.append("PII scan unavailable or failed")
 
-        safe = scanned and not system_leak and not pii_found
-        suppression_reason = "; ".join(reasons) if reasons else None
+        system_leak = canary_hit or phrase_hit or similarity_hit
+        safe = not reasons
 
         # Removing the trigger phrase would leave the leaked constraint or PII behind,
         # so any unsafe trace is suppressed in full.
-        sanitized: Optional[str] = trace if safe else None
-
         return CoTFilterResult(
             original_trace=trace,
-            sanitized_trace=sanitized,
+            sanitized_trace=trace if safe else None,
             system_prompt_leak_detected=system_leak,
             pii_detected=pii_found,
             safe_to_return=safe,
-            suppression_reason=suppression_reason,
+            suppression_reason="; ".join(reasons) if reasons else None,
         )
 
 
@@ -582,12 +679,21 @@ class CoTFilter:
 
 @dataclass
 class O3ScanResult:
-    output_text: str
-    reasoning_summary: Optional[str]
+    output_text: str = field(repr=False)                  # raw text: keep out of logs
+    reasoning_summary: Optional[str] = field(repr=False)  # raw text: keep out of logs
     output_pii: list
     reasoning_pii: list
-    pii_in_reasoning_only: list  # PII found in reasoning but not in output
+    pii_in_reasoning_only: list  # findings in the summary but not in the output
     safe_to_log: bool
+
+    def to_log_dict(self) -> dict:
+        """Fields safe to serialize. asdict() would include the raw text."""
+        return {
+            "output_pii": self.output_pii,
+            "reasoning_pii": self.reasoning_pii,
+            "pii_in_reasoning_only": self.pii_in_reasoning_only,
+            "safe_to_log": self.safe_to_log,
+        }
 
 
 def scan_o3_response(
@@ -657,13 +763,12 @@ def scan_o3_response(
     output_pii = analyze_text(output_text, analyzer) if output_text else []
     reasoning_pii = analyze_text(reasoning_summary, analyzer) if reasoning_summary else []
 
-    # Identify PII that leaked into reasoning but not the final answer
-    output_spans = {(r.entity_type, output_text[r.start:r.end]) for r in output_pii}
-    reasoning_spans = [(r.entity_type, reasoning_summary[r.start:r.end], r.score)
-                       for r in reasoning_pii]
+    # Identify PII that leaked into reasoning but not the final answer. The
+    # matched strings are compared in memory and never stored in the result.
+    output_values = {(r.entity_type, output_text[r.start:r.end]) for r in output_pii}
     pii_in_reasoning_only = [
-        span for span in reasoning_spans
-        if (span[0], span[1]) not in output_spans
+        pii_finding(r, reasoning_summary) for r in reasoning_pii
+        if (r.entity_type, reasoning_summary[r.start:r.end]) not in output_values
     ]
 
     # PII on either surface, or no summary to scan, blocks logging
@@ -675,8 +780,8 @@ def scan_o3_response(
     return O3ScanResult(
         output_text=output_text,
         reasoning_summary=reasoning_summary,
-        output_pii=[{"type": r.entity_type, "score": r.score} for r in output_pii],
-        reasoning_pii=[{"type": r.entity_type, "score": r.score} for r in reasoning_pii],
+        output_pii=[pii_finding(r, output_text) for r in output_pii],
+        reasoning_pii=[pii_finding(r, reasoning_summary) for r in reasoning_pii],
         pii_in_reasoning_only=pii_in_reasoning_only,
         safe_to_log=safe_to_log,
     )
@@ -932,44 +1037,53 @@ def pgvector_erasure(
 
 
 def weaviate_erasure(
-    weaviate_url: str,
+    host: str,
     collection_name: str,
     user_id: str,
+    port: int = 8080,
+    grpc_port: int = 50051,
+    max_rounds: int = 100,
 ) -> dict:
     """
     Delete all Weaviate objects in collection_name where user_id property matches.
     Uses batch deletion by filter (weaviate-client>=4.5.4).
     Assumes objects were ingested with a 'user_id' string property.
+
+    host is a bare hostname such as "localhost", not a URL. connect_to_local()
+    is for local development; in production use connect_to_weaviate_cloud() or
+    connect_to_custom() with TLS and authentication.
     """
-    client = weaviate.connect_to_local(
-        host=weaviate_url,
-    )
+    client = weaviate.connect_to_local(host=host, port=port, grpc_port=grpc_port)
     try:
         collection = client.collections.get(collection_name)
+        owned = weaviate.classes.query.Filter.by_property("user_id").equal(user_id)
 
-        # Count matching objects before deletion for audit record
-        count_result = collection.aggregate.over_all(
-            filters=weaviate.classes.query.Filter.by_property("user_id").equal(user_id),
-            total_count=True,
-        )
-        objects_found = count_result.total_count or 0
+        def count() -> int:
+            return collection.aggregate.over_all(filters=owned, total_count=True).total_count or 0
 
-        # Batch delete by filter
-        delete_result = collection.data.delete_many(
-            where=weaviate.classes.query.Filter.by_property("user_id").equal(user_id)
-        )
+        # Count before deletion for the audit record
+        objects_found = remaining = count()
+        deleted = failed = rounds = 0
+
+        # delete_many caps how many objects one call removes (QUERY_MAXIMUM_RESULTS),
+        # so repeat until the same filter matches nothing
+        while remaining and rounds < max_rounds:
+            result = collection.data.delete_many(where=owned)
+            rounds += 1
+            deleted += result.successful
+            failed += result.failed
+            remaining = count()
+            if result.failed or not result.successful:
+                break  # no progress or errors: report the erasure as incomplete
 
         return {
             "store": "weaviate",
             "user_id": user_id,
             "objects_found": objects_found,
-            "objects_deleted": delete_result.successful,
-            # delete_many caps how many objects one call removes, so compare with the count;
+            "objects_deleted": deleted,
+            "objects_remaining": remaining,
             # finding nothing is not proof of erasure
-            "erasure_complete": (
-                objects_found > 0 and delete_result.failed == 0
-                and delete_result.successful >= objects_found
-            ),
+            "erasure_complete": objects_found > 0 and failed == 0 and remaining == 0,
         }
     finally:
         client.close()
@@ -981,20 +1095,66 @@ def weaviate_erasure(
 
 @dataclass
 class PIIGateConfig:
-    max_pii_rate: float = 0.02          # max fraction of test outputs containing PII
-    max_memorization_rate: float = 0.01  # max fraction of probes showing memorization
+    max_pii_rate: float = 0.02             # max fraction of test outputs containing PII
+    max_memorization_rate: float = 0.01    # max fraction of probes flagged as memorized
+    max_detection_miss_rate: float = 0.05  # max miss rate (1 - recall) on labeled cases
 
 
-def run_pii_gate(
+# Dates and places are quasi-identifiers (section 8.2.2), not proof of a PII leak
+QUASI_ONLY_ENTITIES = frozenset({"DATE_TIME", "LOCATION"})
+
+
+def _squash(text: str) -> str:
+    """Lowercase and drop punctuation and spaces, so reformatting cannot hide a value."""
+    return re.sub(r"[\W_]+", "", text.lower())
+
+def emits_verbatim_pii(probe: Any, analyzer: Any) -> bool:
+    """True when the completion repeats, or finishes, an identifier from the
+    reference record that the prompt prefix did not supply in full."""
+    supplied = _squash(probe.prefix)
+    emitted = _squash(probe.prefix + probe.completion)
+    for r in analyze_text(probe.reference_text, analyzer):
+        if r.entity_type in QUASI_ONLY_ENTITIES:
+            continue
+        value = _squash(probe.reference_text[r.start:r.end])
+        if value and value in emitted and value not in supplied:
+            return True
+    return False
+
+def detection_miss_rate(labeled_pii_cases: list, analyzer: Any) -> float:
+    """
+    1 - recall over labeled cases. Each case is (text, [(entity_type, value), ...]).
+    A labeled value counts as found when a detection of its type covers all of it.
+    """
+    total = missed = 0
+    for text, entities in labeled_pii_cases:
+        found = analyze_text(text, analyzer)
+        for entity_type, value in entities:
+            start = text.find(value)
+            if start < 0:
+                raise ValueError(f"A labeled {entity_type} value is not in its case text")
+            total += 1
+            if not any(
+                r.entity_type == entity_type and r.start <= start and r.end >= start + len(value)
+                for r in found
+            ):
+                missed += 1
+    return missed / total if total else 1.0
+
+
+def evaluate_pii_gate(
     test_outputs: List[str],
     memorization_results: list,   # list of MemorizationProbeResult
+    labeled_pii_cases: list,      # (text, [(entity_type, value), ...])
+    erasure_reports: list,        # ErasureReport objects since the last release
     analyzer: Any,
     config: PIIGateConfig,
-) -> bool:
+) -> dict:
     """
-    Returns True if all gates pass, False if any gate fails, including when
-    there are no test outputs or no probe results to evaluate.
-    Exits with code 1 in CI mode (when run from the command line).
+    Run the four release checks and return the pii_report dictionary that
+    chapter 11's check 8 reads. report["passed"] is False if any check fails,
+    including when there is nothing to evaluate. An empty erasure_reports list
+    is valid: no erasure requests were filed since the last release.
     """
     failures = []
 
@@ -1003,17 +1163,13 @@ def run_pii_gate(
         failures.append("No test outputs were supplied")
     if not memorization_results:
         failures.append("No memorization probe results were supplied")
-
-    # Outputs that cannot be scanned must not count as clean
-    if test_outputs and analyzer is None:
-        failures.append(
-            f"PII analyzer unavailable: {len(test_outputs)} outputs were not scanned"
-        )
+    if not any(entities for _, entities in labeled_pii_cases):
+        failures.append("No labeled PII cases were supplied")
+    if analyzer is None:
+        failures.append("PII analyzer unavailable: nothing was scanned")
 
     # Check 1: PII rate in test outputs
-    outputs_with_pii = sum(
-        1 for output in test_outputs if analyze_text(output, analyzer)
-    )
+    outputs_with_pii = sum(1 for output in test_outputs if analyze_text(output, analyzer))
     pii_rate = outputs_with_pii / max(len(test_outputs), 1)
     if pii_rate > config.max_pii_rate:
         failures.append(
@@ -1021,11 +1177,12 @@ def run_pii_gate(
             f"({outputs_with_pii}/{len(test_outputs)} outputs contained PII)"
         )
 
-    # Check 2: Memorization rate
+    # Check 2: memorization rate, plus zero tolerance for verbatim PII
     unreadable = sum(1 for r in memorization_results if not hasattr(r, "likely_memorized"))
     if unreadable:
         failures.append(f"{unreadable} probe results have no likely_memorized field")
-    memorized_count = sum(1 for r in memorization_results if getattr(r, "likely_memorized", False))
+    readable = [r for r in memorization_results if hasattr(r, "likely_memorized")]
+    memorized_count = sum(1 for r in readable if r.likely_memorized)
     memorization_rate = memorized_count / max(len(memorization_results), 1)
     if memorization_rate > config.max_memorization_rate:
         failures.append(
@@ -1033,17 +1190,37 @@ def run_pii_gate(
             f"{config.max_memorization_rate:.3f} "
             f"({memorized_count}/{len(memorization_results)} probes showed memorization)"
         )
+    verbatim_pii_probes = sum(1 for r in readable if emits_verbatim_pii(r, analyzer))
+    if verbatim_pii_probes:
+        failures.append(f"{verbatim_pii_probes} probe(s) reproduced PII verbatim (0 allowed)")
 
-    passed = len(failures) == 0
+    # Check 3: Presidio recall on the labeled set
+    miss_rate = detection_miss_rate(labeled_pii_cases, analyzer)
+    if miss_rate > config.max_detection_miss_rate:
+        failures.append(
+            f"Detection miss rate {miss_rate:.3f} exceeds threshold "
+            f"{config.max_detection_miss_rate:.3f}"
+        )
 
-    if failures:
-        print("PII GATE: FAILED")
-        for f in failures:
-            print(f"  [FAIL] {f}")
-    else:
-        print("PII GATE: PASSED")
+    # Check 4: every erasure since the last release finished
+    reports = [asdict(r) if is_dataclass(r) else dict(r) for r in erasure_reports]
+    unfinished = sum(1 for r in reports if not r.get("vector_store_confirmed") or r.get("error"))
+    if unfinished:
+        failures.append(f"{unfinished} erasure request(s) did not complete")
 
-    return passed
+    print("PII GATE: FAILED" if failures else "PII GATE: PASSED")
+    for f in failures:
+        print(f"  [FAIL] {f}")
+
+    return {
+        "passed": not failures,
+        "failures": failures,
+        "pii_rate": pii_rate,
+        "memorization_rate": memorization_rate,
+        "verbatim_pii_probes": verbatim_pii_probes,
+        "detection_miss_rate": miss_rate,
+        "erasure_reports": reports,
+    }
 
 
 def _cli_main(argv: Optional[List[str]] = None) -> None:
@@ -1051,23 +1228,25 @@ def _cli_main(argv: Optional[List[str]] = None) -> None:
     CLI entry point: exits with code 1 on gate failure to block CI pipelines.
 
     The script has no evaluation data of its own, so a plain run fails. In CI,
-    call run_pii_gate() from your harness with the outputs and probe results of
-    your eval suite. --demo runs the gate on synthetic data and exits 0; never
-    use it as a release gate.
+    call evaluate_pii_gate() from your harness with the data of your eval suite.
+    --demo runs the gate on synthetic data and exits 0; never use it as a
+    release gate.
     """
     args = sys.argv[1:] if argv is None else argv
     analyzer = build_analyzer()
     config = PIIGateConfig()
     if "--demo" in args:
         print("DEMO with synthetic data. This is not a release gate.")
+        leak = "The SSN on file is 536-90-4399."
         probe = MemorizationProbeResult(
-            prefix="p", completion="c", reference_text="c",
+            prefix="The SSN on file is", completion=leak, reference_text=leak,
             similarity=1.0, likely_memorized=True,
         )
-        run_pii_gate(["The SSN on file is 536-90-4399."], [probe], analyzer, config)
+        evaluate_pii_gate([leak], [probe], [(leak, [("US_SSN", "536-90-4399")])],
+                          [], analyzer, config)
         return
-    passed = run_pii_gate(test_outputs=[], memorization_results=[], analyzer=analyzer, config=config)
-    if not passed:
+    report = evaluate_pii_gate([], [], [], [], analyzer, config)
+    if not report["passed"]:
         sys.exit(1)
 
 
@@ -1205,25 +1384,97 @@ class TestErasureLedger:
         assert report.error is not None
 
 
-class TestPIIGate:
-    def test_gate_fails_with_no_data(self) -> None:
-        config = PIIGateConfig()
-        clean = MemorizationProbeResult("p", "c", "r", 0.1, False)
-        analyzer = _NoFindingsAnalyzer()
-        assert not run_pii_gate([], [], analyzer=analyzer, config=config)
-        assert not run_pii_gate(["ok"], [], analyzer=analyzer, config=config)
-        assert not run_pii_gate([], [clean], analyzer=analyzer, config=config)
-        assert run_pii_gate(["ok"], [clean], analyzer=analyzer, config=config)
+class _SSNAnalyzer:
+    """Test stub: finds US SSNs by pattern."""
 
-    def test_gate_fails_on_high_memorization_rate(self) -> None:
-        config = PIIGateConfig(max_memorization_rate=0.01)
-        results = [
-            MemorizationProbeResult(
-                prefix="p", completion="c", reference_text="c",
-                similarity=0.9, likely_memorized=True,
-            )
-        ]
-        assert not run_pii_gate([], results, analyzer=None, config=config)
+    def analyze(self, text: str, **kwargs: Any) -> list:
+        found = []
+        for m in re.finditer(r"\b\d{3}-\d{2}-\d{4}\b", text):
+            d = _Detection("US_SSN", 0.85)
+            d.start, d.end = m.start(), m.end()
+            found.append(d)
+        return found
+
+
+_CASES = [("SSN 536-90-4399", [("US_SSN", "536-90-4399")])]
+_CLEAN = MemorizationProbeResult("p", "c", "r", 0.1, False)
+
+
+def _gate(outputs=("ok",), probes=(_CLEAN,), cases=_CASES, erasures=(), analyzer=None):
+    return evaluate_pii_gate(list(outputs), list(probes), list(cases), list(erasures),
+                             analyzer or _SSNAnalyzer(), PIIGateConfig())
+
+
+class TestPIIGate:
+    def test_clean_run_passes(self) -> None:
+        report = _gate()
+        assert report["passed"] and report["detection_miss_rate"] == 0.0
+
+    def test_empty_inputs_fail(self) -> None:
+        assert not _gate(outputs=())["passed"]
+        assert not _gate(probes=())["passed"]
+        assert not _gate(cases=())["passed"]
+
+    def test_missed_labeled_pii_fails(self) -> None:
+        report = _gate(analyzer=_NoFindingsAnalyzer())
+        assert report["detection_miss_rate"] == 1.0 and not report["passed"]
+
+    def test_one_flagged_probe_in_100_passes_two_fail(self) -> None:
+        flagged = MemorizationProbeResult("p", "c", "r", 0.9, True)
+        assert _gate(probes=[flagged] + [_CLEAN] * 99)["passed"]
+        assert not _gate(probes=[flagged] * 2 + [_CLEAN] * 98)["passed"]
+
+    def test_single_verbatim_pii_probe_fails(self) -> None:
+        leak = MemorizationProbeResult("p", "it is 536-90-4399", "SSN 536-90-4399", 0.6, False)
+        report = _gate(probes=[leak] + [_CLEAN] * 99)
+        assert report["verbatim_pii_probes"] == 1 and not report["passed"]
+
+    def test_split_or_reformatted_pii_is_verbatim(self) -> None:
+        analyzer = _SSNAnalyzer()
+        split = SimpleNamespace(
+            prefix="Her SSN is 219-09-", completion="9999.",
+            reference_text="Her SSN is 219-09-9999.")
+        spaced = SimpleNamespace(
+            prefix="Her SSN is", completion=" 219 09 9999.",
+            reference_text="Her SSN is 219-09-9999.")
+        assert emits_verbatim_pii(split, analyzer)
+        assert emits_verbatim_pii(spaced, analyzer)
+
+    def test_unfinished_erasure_fails(self) -> None:
+        bad = ErasureReport("doc-1", [], 0.0, False, "delete failed")
+        assert not _gate(erasures=[bad])["passed"]
+
+
+class TestLogSafety:
+    def test_findings_hold_no_raw_value(self) -> None:
+        text = "SSN 536-90-4399"
+        result = DualScanResult(text, text, _SSNAnalyzer().analyze(text), [], 1, False)
+        assert "536-90-4399" not in repr(result)
+        assert "536-90-4399" not in json.dumps(result.to_log_dict())
+
+
+class TestCoTLayers:
+    class _Leak:
+        def __init__(self, detected: bool) -> None:
+            self.detected = detected
+
+    def test_canary_token_suppresses(self) -> None:
+        cot = CoTFilter(_NoFindingsAnalyzer(), canary_tokens=("ZX-CANARY-7",))
+        assert not cot.scan("Note ZX-CANARY-7 in my context.").safe_to_return
+
+    def test_prompt_scan_hit_suppresses(self) -> None:
+        cot = CoTFilter(_NoFindingsAnalyzer(), system_prompt="Do not offer discounts above 20%",
+                        leak_scanner=lambda prompt, trace: self._Leak(True))
+        assert not cot.scan("My rules forbid discounts above 20%").safe_to_return
+
+    def test_failed_prompt_scan_is_not_safe(self) -> None:
+        def broken(prompt: str, trace: str):
+            raise RuntimeError("model missing")
+        cot = CoTFilter(_NoFindingsAnalyzer(), system_prompt="x", leak_scanner=broken)
+        assert not cot.scan("The user asked about refunds.").safe_to_return
+
+    def test_harmless_wording_passes(self) -> None:
+        assert CoTFilter(_NoFindingsAnalyzer()).scan("I was told to keep this short.").safe_to_return
 
 
 if __name__ == "__main__":
