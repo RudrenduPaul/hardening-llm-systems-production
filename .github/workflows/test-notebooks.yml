@@ -129,6 +129,7 @@ jobs:
           python -m pytest ch08-pii-memorization-right-to-erasure/ch08_scripts.py -v --tb=short
           python -m pytest ch08-pii-memorization-right-to-erasure/test_ch08_scripts.py -v --tb=short
           python -m pytest ch09-bias-harmful-output-content-safety/test_ch09_scripts.py -v --tb=short
+          python -m pytest ch10-eu-ai-act-nist-engineering-artifacts/test_ch10_scripts.py -v --tb=short
           python -m pytest ch11-hardening-stack-pr-gate/test_ch11_scripts.py -v --tb=short
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY || 'sk-mock' }}
