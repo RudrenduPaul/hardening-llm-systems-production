@@ -1,40 +1,46 @@
-# litellm_config.yaml -- place alongside your deployment
+# litellm==1.72.6
+# litellm_config.yaml: mount into your LiteLLM proxy container
 model_list:
-  - model_name: gpt-4o
+  - model_name: primary-chat
     litellm_params:
-      model: openai/gpt-4o
+      model: openai/gpt-6-luna
       api_key: os.environ/OPENAI_API_KEY
+      max_completion_tokens: 1024
       max_retries: 3
       timeout: 30
 
-  - model_name: claude-3-5-sonnet
+  - model_name: fallback-sonnet
     litellm_params:
-      model: anthropic/claude-3-5-sonnet-20241022
+      model: anthropic/claude-sonnet-5-5
       api_key: os.environ/ANTHROPIC_API_KEY
+      max_tokens: 1024
       max_retries: 3
       timeout: 30
 
-  - model_name: gpt-4o-mini
+  - model_name: fallback-fast
     litellm_params:
-      model: openai/gpt-4o-mini
-      api_key: os.environ/OPENAI_API_KEY
+      model: anthropic/claude-haiku-4-5-20251001
+      api_key: os.environ/ANTHROPIC_API_KEY
+      max_tokens: 1024
       max_retries: 3
       timeout: 15
 
 router_settings:
-  routing_strategy: latency-based-routing
+  routing_strategy: simple-shuffle
   num_retries: 3
   retry_after: 5
   fallbacks:
-    - {"gpt-4o": ["claude-3-5-sonnet"]}
-    - {"claude-3-5-sonnet": ["gpt-4o-mini"]}
+    - {"primary-chat": ["fallback-sonnet"]}
+    - {"fallback-sonnet": ["fallback-fast"]}
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
-  database_url: os.environ/DATABASE_URL  # Postgres for usage tracking
+  database_url: os.environ/DATABASE_URL  # Postgres for keys and spend
   store_model_in_db: true
 
 litellm_settings:
-  success_callback: ["langfuse"]
-  failure_callback: ["langfuse"]
-  set_verbose: false
+  max_budget: 500.0
+  budget_duration: 30d
+  # One Langfuse writer: trace_llm_call() logs generations, so no callback here
+  success_callback: []
+  failure_callback: []

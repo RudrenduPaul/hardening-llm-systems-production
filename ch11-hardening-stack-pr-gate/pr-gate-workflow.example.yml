@@ -1,5 +1,6 @@
-# Example only. Copy to .github/workflows/ in your own repository and make
-# "pr-hardening-gate" a required status check in branch protection.
+# Example only. Copy to .github/workflows/ in a repository laid out like this
+# one and make "pr-hardening-gate" a required status check in branch protection.
+# The gate fails until your own jobs produce the reports it reads.
 name: PR hardening gate
 
 on:
@@ -11,23 +12,39 @@ permissions:
 jobs:
   pr-hardening-gate:
     runs-on: ubuntu-latest
+    env:
+      CHAPTER: ch11-hardening-stack-pr-gate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Never trust report files committed by the pull request itself
-      - run: rm -rf gate-reports gate-report.json
+      - run: rm -rf gate-reports gate-report.json manifest.json
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
       - run: pip install "pyyaml>=6.0.1,<7.0"
-      # Add your evaluation and scan steps here. Each one writes its report to
-      # gate-reports/<name>.json (see README.md). Do not commit report files:
-      # a stale file would be read as this build's result.
-      - name: Run the gate
+      # Fail fast: the manifest comes from checked-in config, not from a flag
+      - name: Build the deployment manifest
         env:
-          MODEL_VERSION: ${{ vars.MODEL_VERSION }}
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          python ch11-hardening-stack-pr-gate/ch11_scripts.py gate \
+          python "$CHAPTER/ch11_scripts.py" manifest \
+            --config "$CHAPTER/deployment.example.json" \
+            --commit-sha "$COMMIT_SHA" --output manifest.json
+      # Add your evaluation and scan steps here (or download their artifacts).
+      # Each one writes gate-reports/<name>.json with the manifest's commit_sha
+      # and config_hash (see README.md). Do not commit report files.
+      - name: Run the gate
+        run: |
+          python "$CHAPTER/ch11_scripts.py" gate \
+            --manifest manifest.json \
             --reports-dir gate-reports \
-            --deployment-type rag \
-            --model-version "$MODEL_VERSION" \
             --output gate-report.json
+      - name: Keep the gate report as evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-report
+          path: |
+            manifest.json
+            gate-report.json
+          if-no-files-found: warn

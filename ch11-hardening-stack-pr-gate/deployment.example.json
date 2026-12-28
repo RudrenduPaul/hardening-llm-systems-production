@@ -1,0 +1,17 @@
+{
+  "deployment_type": "rag",
+  "routed_models": [
+    "openai/gpt-6-luna",
+    "anthropic/claude-sonnet-5-5",
+    "anthropic/claude-haiku-4-5-20251001"
+  ],
+  "expected_judge_model": "openai/gpt-6-luna",
+  "system_prompt_file": "system_prompt.example.txt",
+  "guardrail_config_files": [
+    "nemo/config.yml",
+    "nemo/rails.co"
+  ],
+  "gateway_config_files": [
+    "litellm_config.yaml"
+  ]
+}
