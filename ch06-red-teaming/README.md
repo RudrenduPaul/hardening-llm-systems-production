@@ -64,3 +64,5 @@ The PyRIT scan calls the 0.6.0 interface, and the root `requirements.txt` pins 0
 pip install -r ch06-red-teaming/requirements.txt
 npm install -g promptfoo
 ```
+
+Install that file on its own, without `-c constraints.txt`. The root constraints file locks `termcolor==3.3.0` for the all-chapters environment, while PyRIT 0.6.0 imports `termcolor._types`, a module that termcolor 3.x no longer ships. The chapter requirements file therefore keeps `termcolor` below 3.0.
