@@ -1,4 +1,4 @@
-> **Living document**: This file is updated as libraries and regulations evolve. Last updated: 2026-08-01.
+> **Living document**: This file is updated as libraries and regulations evolve. Last updated: 2026-12-27.
 
 # Appendix B: Regulatory Cross-Reference: EU AI Act, NIST AI 600-1, NIST AI 100-2, and ISO/IEC 42001
 
@@ -191,3 +191,35 @@ National Institute of Standards and Technology. (2025). *Adversarial machine lea
 International Organization for Standardization. (2023). *ISO/IEC 42001: Artificial intelligence, Management system.* https://www.iso.org/standard/42001
 
 Morris, J. X., Kuleshov, V., Shmatikov, V., and Rush, A. M. (2023). *Text embeddings reveal (almost) as much as text.* Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing, 12448-12460. https://aclanthology.org/2023.emnlp-main.765/
+
+### Agent security sources cited in Chapter 7
+
+Simon Willison. (2025, June 16). *The lethal trifecta for AI agents: Private data, untrusted content, and external communication.* https://simonwillison.net/2025/Jun/16/the-lethal-trifecta
+
+Simon Willison. (2025, November 2). *New prompt injection papers: Agents Rule of Two and The Attacker Moves Second.* https://simonwillison.net/2025/Nov/2/new-prompt-injection-papers
+
+Meta. (2025, October 31). *Agents Rule of Two: A practical approach to AI agent security.* https://ai.meta.com/blog/practical-ai-agent-security
+
+Beurer-Kellner, L., and Fischer, M. (2025, April 1). *MCP security notification: Tool poisoning attacks.* Invariant Labs. https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks
+
+Koi Security. (2025, September). *[Report on the malicious postmark-mcp npm package].* https://www.koi.security/blog/postmark-mcp-npm-malicious-backdoor-email-theft (original page no longer online; archived copy: http://web.archive.org/web/20250929094654/https://www.koi.security/blog/postmark-mcp-npm-malicious-backdoor-email-theft)
+
+OWASP Gen AI Security Project. (n.d.). *ASI03: Identity and privilege abuse.* https://genai.owasp.org/agentic-applications-2026/asi03-identity-and-privilege-abuse
+
+OWASP Gen AI Security Project. (n.d.). *ASI06: Memory and context poisoning.* https://genai.owasp.org/agentic-applications-2026/asi06-memory-context-poisoning
+
+OWASP Gen AI Security Project. (n.d.). *ASI09: Human-agent trust exploitation.* https://genai.owasp.org/agentic-applications-2026/asi09-human-agent-trust-exploitation
+
+OWASP Gen AI Security Project. (2026, August 3). *OWASP GenAI LLM Top 10 2026.* https://genai.owasp.org/resource/owasp-genai-llm-top-10-2026
+
+Jones, M., Nadalin, A., Campbell, B. (Ed.), Bradley, J., and Mortimore, C. (2020). *OAuth 2.0 token exchange* (RFC 8693). Internet Engineering Task Force. https://datatracker.ietf.org/doc/html/rfc8693
+
+Model Context Protocol. (n.d.). *Security best practices.* https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices
+
+Rehberger, J. (2024, September 20). *Spyware injection into your ChatGPT's long-term memory (SpAIware).* Embrace The Red. https://embracethered.com/blog/posts/2024/chatgpt-macos-app-persistent-data-exfiltration
+
+Rehberger, J. (2025, February 10). *Hacking Gemini's memory with prompt injection and delayed tool invocation.* Embrace The Red. https://embracethered.com/blog/posts/2025/gemini-memory-persistence-prompt-injection
+
+Liu, N. F., Lin, K., Hewitt, J., Paranjape, A., Bevilacqua, M., Petroni, F., and Liang, P. (2024). Lost in the middle: How language models use long contexts. *Transactions of the Association for Computational Linguistics, 12*, 157-173. https://aclanthology.org/2024.tacl-1.9
+
+Hong, K., Troynikov, A., and Huber, J. (2025, July 14). *Context rot: How increasing input tokens impacts LLM performance.* Chroma. https://www.trychroma.com/research/context-rot
