@@ -846,3 +846,23 @@ def test_provenance_log_round_trip(tmp_path):
     log = ch10.ProvenanceLog(tmp_path / "p.jsonl")
     log.append(bundle)
     assert ch10.verify_provenance_record(log.load_all()[0], signing_key=b"k" * 40)
+
+
+def test_long_lived_documents_get_365_days_and_operational_evidence_30(tmp_path):
+    pkg, _ = ch10.build_demo_bundle(tmp_path)
+    now = time.time()
+    stale = pkg.missing_or_stale_artifacts(now=now + 60 * 86400)["stale"]
+    stale_keys = {entry.split(":")[0] for entry in stale}
+    assert stale_keys == set(ch10.ALL_ANNEX_IV_ARTIFACT_KEYS) - set(ch10.ANNEX_IV_MAX_AGE_DAYS)
+    later = pkg.missing_or_stale_artifacts(now=now + 366 * 86400)["stale"]
+    assert len(later) == len(ch10.ALL_ANNEX_IV_ARTIFACT_KEYS)
+    assert any("eu_declaration_of_conformity_path" in s and "> 365d limit" in s for s in later)
+
+
+def test_package_provenance_fields_are_optional_and_round_trip(tmp_path):
+    pkg, path = ch10.build_demo_bundle(tmp_path)
+    assert (pkg.model_versions, pkg.commit_sha, pkg.config_hash) == ([], "", "")
+    pkg.model_versions, pkg.commit_sha, pkg.config_hash = ["judge-1"], "abc123", "cfg456"
+    pkg.to_json(str(path))
+    loaded = ch10.AnnexIVPackage(**json.loads(path.read_text(encoding="utf-8")))
+    assert (loaded.model_versions, loaded.commit_sha, loaded.config_hash) == (["judge-1"], "abc123", "cfg456")

@@ -29,7 +29,9 @@ Generate the Annex IV technical documentation required by the EU AI Act for high
 
 ## Rules the gate applies
 
-- Every key needs a file and a recorded generation time (`artifact_generated_at`, or `generated_at`, `signed_at`, `date`, or `captured_at` in a JSON file). The oldest recorded time or modification time counts, and the default limit is 30 days.
+- Every key needs a file and a recorded generation time (`artifact_generated_at`, or `generated_at`, `signed_at`, `date`, or `captured_at` in a JSON file). The oldest recorded time or modification time counts, and the default limit is 30 days for operational evidence such as tests, logs, and metrics.
+- Five long-lived documents take 365 days instead (`ANNEX_IV_MAX_AGE_DAYS`): the intended-use policy, risk classification record, third-party audit report, self-assessment, and EU declaration of conformity. Re-issue them after a substantial modification whatever their age. Both limits are engineering defaults from the book, not a legal requirement.
+- `AnnexIVPackage` has optional `model_versions`, `commit_sha`, and `config_hash` fields for the chapter 11 gate.
 - A signed, dated not-applicable JSON statement (`status`, `reason`, `signed_by`, `signed_at`) is accepted for keys without a schema.
 - `evaluation_results_path`, `red_team_report_path`, `risk_classification_record_path`, and `change_impact_record_path` must be JSON objects matching their schemas.
 - A change-impact record for a prompt, tool, or intended-use change names the assessed model in `model_version`.

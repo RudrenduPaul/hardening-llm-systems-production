@@ -512,6 +512,19 @@ ALL_ANNEX_IV_ARTIFACT_KEYS: tuple[str, ...] = tuple(
 )
 
 
+# Freshness limits in days for long-lived documents, which change on events
+# (a substantial modification, a new use, a new audit) more than on a calendar.
+# Every other key is operational evidence and takes max_artifact_age_days.
+# These values are engineering defaults from this book, not a legal requirement.
+ANNEX_IV_MAX_AGE_DAYS: dict[str, int] = {
+    "intended_use_policy_path": 365,
+    "risk_classification_record_path": 365,
+    "third_party_audit_report_path": 365,
+    "self_assessment_path": 365,
+    "eu_declaration_of_conformity_path": 365,
+}
+
+
 @dataclass
 class RiskClassificationRecord:
     """Versioned EU AI Act risk classification artifact (Articles 6(3), 6(4), 49(2))."""
@@ -590,7 +603,6 @@ def generate_annex_iv_index(
     Single source of truth shared by AnnexIVPackage and annex_iv_ci_gate.
     """
     current_ts = now if now is not None else time.time()
-    max_age_sec = max_artifact_age_days * 86400.0
     artifacts_map = deployment_config.get("artifacts", deployment_config)
     generated_at_map = dict(deployment_config.get("artifact_generated_at") or {})
     generated_at_map.update(artifact_generated_at or {})
@@ -653,8 +665,9 @@ def generate_annex_iv_index(
                 continue
 
             age_days = (current_ts - ts) / 86400.0
-            if (current_ts - ts) > max_age_sec:
-                msg = f"{key}: stale ({age_days:.1f} days old > {max_artifact_age_days}d limit)"
+            limit_days = ANNEX_IV_MAX_AGE_DAYS.get(key, max_artifact_age_days)
+            if (current_ts - ts) > limit_days * 86400.0:
+                msg = f"{key}: stale ({age_days:.1f} days old > {limit_days}d limit)"
                 sec_stale.append(msg)
                 stale_artifacts.append(msg)
                 continue
@@ -794,6 +807,10 @@ class AnnexIVPackage:
     self_assessment_path: str = ""
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     schema_version: str = "annex-iv-v3.0"
+    # Optional release provenance, read by the chapter 11 gate.
+    model_versions: list[str] = field(default_factory=list)  # further routed models
+    commit_sha: str = ""
+    config_hash: str = ""
 
     def __post_init__(self) -> None:
         for key in ANNEX_IV_ARTIFACT_PATH_FIELDS:
