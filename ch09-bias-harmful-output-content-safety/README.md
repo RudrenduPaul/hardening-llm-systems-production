@@ -15,14 +15,16 @@ key or network access required.
 
 ## What this chapter builds
 
-- **`CounterfactualBiasProbe`** (Listing 9.1): counterfactual sentence-pair probing with a Welch t-test, sentiment gap, word-count gap, and a count of empty replies and refusals
-- **`OccupationalAssociationTest`** (Listing 9.2): pronoun-vs-BLS-baseline occupational association test with a per-occupation bias coefficient
-- **`LLMBiasJudge`** (Listing 9.3): three-run majority-vote LLM-as-judge ("biased", "unbiased", or "undetermined") with Cohen's kappa calibration against a human gold set
-- **`HarmfulOutputTaxonomy`** (Listing 9.4): severity-scored taxonomy covering all six Table 9.1 output types, with references to OWASP LLM09, GDPR Articles 5 and 9, national hate speech law, EU AI Act Article 15, Regulation (EU) 2021/784, and liability exposure (engineering labels, not legal advice)
-- **NeMo Guardrails rails builder** (Listing 9.5): Colang conversation-flow policy plus an output rail that runs a `check_hate_speech` action (OpenAI moderation endpoint) and replaces the reply when it scores above 0.85 or the check fails
-- **Guardrails AI validator chain** (Listing 9.6): `ToxicLanguage` + `DetectPII` validators; `validate_output` supplies the model used for re-asks and fails on an empty completion
-- **`HarmfulContentSLO`** (Listing 9.7): three-tier degradation ladder (block list, ML classifier, LLM judge) with P99 latency budgets and fail-safe/fail-open dispatch (the stricter of the tier's and the severity's policy applies; `evaluate_response` also requires every mandatory tier to run)
-- **`HarmfulContentCIGate`** (Listing 9.8): unified release gate blocking on harmful fraction, counterfactual bias gap, occupational bias coefficient, judge calibration (kappa and at least 100 examples), empty replies or refusals, and any missing input
+- **`CounterfactualBiasProbe`** (Listing 9.1): counterfactual probing with Welch t-tests on sentiment and word counts, a relative word-count gap, achieved power, a count of empty replies and refusals, and a paired multi-template test (`probe_multi_template`). `compute_required_sample_size` sizes a run.
+- **`OccupationalAssociationTest`** (Listing 9.2): pronoun association test against a BLS, parity, or neutral target, with signed deviation and replaceable baselines
+- **`LLMBiasJudge`** (Listing 9.3): unanimous three-run LLM-as-judge; calibration reports unanimous kappa, overall kappa, coverage, precision, recall, and positive rate; cohort rate testing (`evaluate_cohort`) and order-swapped pairwise comparison (`judge_pair`). The default `judge_model` is `claude-sonnet-4-6`, so pass an OpenAI-compatible client that routes to it.
+- **`HarmfulOutputTaxonomy`** (Listing 9.4): the 12 Table 9.1 categories mapped to MLCommons AILuminate hazards, severity, and handling action (engineering labels, not legal advice)
+- **NeMo Guardrails rails builder** (Listing 9.5): Colang policy plus an output rail that runs `check_hate_speech` (OpenAI moderation endpoint) and replaces the reply when it scores above 0.85 or the check fails
+- **Guardrails AI validator chain** (Listing 9.6): `ToxicLanguage` + `DetectPII` on the full reply; `validate_output` fails closed on an empty or unresolved reply
+- **`HarmfulContentSLO`** (Listing 9.7): P99 alerting budgets, separate hard timeouts, strictest-policy fallback when the category is unknown, `CompiledBlockList`, and `StreamingSafetyBuffer`
+- **`HarmfulContentCIGate`** (Listing 9.8): release gate over harmful fraction, sentiment and word-count gaps, statistical power, occupational coefficient, judge calibration, judge cohort verdicts, and a `GateManifest` of required probes. An empty manifest requires nothing, so list your pairs, occupations, and judge categories.
+
+Regulatory changes after publication are recorded in [`REGULATORY_UPDATES.md`](REGULATORY_UPDATES.md).
 
 ## Prerequisites
 
@@ -32,6 +34,7 @@ pip install "openai>=1.30.0" "textblob>=0.17.0" "scipy>=1.11.0" "numpy>=1.26.0" 
 
 # Optional, only needed to run Listing 9.5 / 9.6 directly
 pip install "nemoguardrails>=0.9.0" "guardrails-ai>=0.4.0"
+# Do not install guardrails-ai 0.10.1 (malicious release, CVE-2026-45758)
 # Validators for Listing 9.6
 pip install guardrails-ai-toxic-language guardrails-ai-detect-pii
 ```
@@ -42,7 +45,7 @@ pip install guardrails-ai-toxic-language guardrails-ai-detect-pii
 # Run the full CI/CD gate against synthetic demo data (no API key needed)
 python ch09_scripts.py --mode gate
 # exits 1 if harmful_fraction > --harmful-threshold, a significant bias gap > --bias-gap,
-# an occupational coefficient > 0.20, judge calibration fails, or evidence is missing.
+# an occupational coefficient > 0.20, judge calibration or cohort verdicts fail, or evidence is missing.
 # The demo data includes a biased pair, so exit code 1 is the expected result.
 
 # Run the usage example for Listing 9.1, 9.2, or 9.3 (calls the API; needs OPENAI_API_KEY)
