@@ -600,7 +600,7 @@ This is a verbatim copy of `requirements.txt` at the repository root. It stays i
 # Ch7:  langfuse, opentelemetry-sdk, langchain, langchain-openai, langgraph, sentence-transformers
 # Ch8:  presidio-analyzer, presidio-anonymizer, spacy, textblob, anthropic
 # Ch9:  nemoguardrails, guardrails-ai, scikit-learn, openai
-# Ch10: pyyaml, fastapi, uvicorn, opentelemetry-sdk
+# Ch10: pyyaml, cryptography (optional Ed25519 signing), fastapi, uvicorn, opentelemetry-sdk
 # Ch11: litellm, arize-phoenix, langfuse, langchain, langchain-openai, langgraph,
 #       llama-index, deepeval, presidio-analyzer, presidio-anonymizer, opentelemetry-sdk
 
@@ -685,6 +685,7 @@ httpx>=0.27.0,<1.0
 # Utilities
 # ============================================================
 pyyaml>=6.0.1,<7.0
+cryptography>=42.0
 jinja2>=3.1.4,<4.0
 python-dotenv==1.0.1
 tenacity==8.3.0

@@ -223,3 +223,24 @@ Rehberger, J. (2025, February 10). *Hacking Gemini's memory with prompt injectio
 Liu, N. F., Lin, K., Hewitt, J., Paranjape, A., Bevilacqua, M., Petroni, F., and Liang, P. (2024). Lost in the middle: How language models use long contexts. *Transactions of the Association for Computational Linguistics, 12*, 157-173. https://aclanthology.org/2024.tacl-1.9
 
 Hong, K., Troynikov, A., and Huber, J. (2025, July 14). *Context rot: How increasing input tokens impacts LLM performance.* Chroma. https://www.trychroma.com/research/context-rot
+
+### Sources cited in Chapter 10
+
+Garante per la protezione dei dati personali. (2024). *Decision on OpenAI's ChatGPT service (EUR 15 million fine and information campaign).* https://www.garanteprivacy.it/home/docweb/-/docweb-display/docweb/10085432
+
+Tribunale di Roma. (2026, March 18). *Judgment no. 4153/2026 annulling the Garante's decision against OpenAI (one-stop-shop competence of the Irish Data Protection Commission; merits not decided).* Copy: https://dei.web.uniroma1.it/sites/default/files/allegati/2026-05/Trib_Roma_OpenAI_Garante_2026.pdf
+
+European Commission. (2025). *General-Purpose AI Code of Practice*, including the Model Documentation Form supporting Article 53(1)(b). https://digital-strategy.ec.europa.eu/en/policies/contents-code-gpai
+
+European Parliament and Council of the European Union. (2022). *Directive (EU) 2022/2555 (NIS2 Directive).* https://eur-lex.europa.eu/eli/dir/2022/2555/oj
+
+European Parliament and Council of the European Union. (2022). *Regulation (EU) 2022/2554 (Digital Operational Resilience Act).* https://eur-lex.europa.eu/eli/reg/2022/2554/oj
+
+European Parliament and Council of the European Union. (2024). *Regulation (EU) 2024/2847 (Cyber Resilience Act)*; reporting obligations apply from September 11, 2026. https://eur-lex.europa.eu/eli/reg/2024/2847/oj
+
+Rundgren, A., Jordan, B., and Erdtman, S. (2020). *JSON Canonicalization Scheme (JCS)* (RFC 8785). https://www.rfc-editor.org/rfc/rfc8785
+
+Adams, C., Cain, P., Pinkas, D., and Zuccherato, R. (2001). *Internet X.509 Public Key Infrastructure Time-Stamp Protocol (TSP)* (RFC 3161). https://www.rfc-editor.org/rfc/rfc3161
+
+Coalition for Content Provenance and Authenticity. (n.d.). *C2PA technical specification.* https://spec.c2pa.org/
+
