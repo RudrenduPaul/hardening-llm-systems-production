@@ -92,7 +92,16 @@ python3 ch11_scripts.py promote --shadow-report shadow.json --canary-report cana
 | `content_safety.json` (reuse, judge) | `harmful_fraction_passed`, `bias_passed`, `judge_calibration_passed`, `over_refusal_rate`, `per_layer_false_block_rates` |
 | `routed_models.json` (reuse) | `models`: `{model_id: {"passed": true}}` for every routed model |
 
-The `adapt_ch02_...` to `adapt_ch10_...` functions add the provenance fields and rename keys. Some values are not produced by the earlier chapters' code and come from your own suite: context precision, the injection and RAG suite counts, the agent scope counts, over-refusal and per-layer false-block rates, and the CoT verdict.
+The `adapt_ch02_...` to `adapt_ch10_...` functions add the provenance fields and rename keys. These functions build reports from the earlier chapters' suites:
+
+| Report | Function |
+|--------|----------|
+| `rag_security.json` | `run_rag_security_suite` (chapter 5), then `adapt_ch05_rag_security_report` |
+| `agent_scope.json` | `run_agent_scope_report` (chapter 7), then `adapt_ch07_agent_scope_report` |
+| `red_team.json`, `cot_leakage.json` | `red_team_gate_report`, `cot_leakage_gate_report` (chapter 6) |
+| `content_safety.json` | `measure_over_refusal`, then `content_safety_gate_report` (chapter 9) |
+
+You supply the cases, probes and layers they run. Context precision still comes from your own run, as do `routed_models.json` and the injection suite counts (or use `CIHardeningOrchestrator.run_injection_regression`).
 
 `cases` is a list of `{"id", "score", "passed"}`. A failing check names the failing case IDs, and the JSON gate report keeps every case.
 

@@ -23,6 +23,7 @@ key or network access required.
 - **Guardrails AI validator chain** (Listing 9.6): `ToxicLanguage` + `DetectPII` on the full reply; `validate_output` fails closed on an empty or unresolved reply
 - **`HarmfulContentSLO`** (Listing 9.7): P99 alerting budgets, separate hard timeouts, strictest-policy fallback when the category is unknown, `CompiledBlockList`, and `StreamingSafetyBuffer`
 - **`HarmfulContentCIGate`** (Listing 9.8): release gate over harmful fraction, sentiment and word-count gaps, statistical power, occupational coefficient, judge calibration, judge cohort verdicts, and a `GateManifest` of required probes. An empty manifest requires nothing, so list your pairs, occupations, and judge categories.
+- **`measure_over_refusal` / `content_safety_gate_report`**: over-refusal and per-layer false-block rates from benign prompts, joined with the Listing 9.8 `GateReport` to make chapter 11's `content_safety.json`
 
 Regulatory changes after publication are recorded in [`REGULATORY_UPDATES.md`](REGULATORY_UPDATES.md).
 

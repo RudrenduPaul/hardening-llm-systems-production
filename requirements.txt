@@ -147,4 +147,4 @@ pytest-asyncio==0.23.6
 # ============================================================
 
 # Optional, chapter 9 listing 9.6 and the chapter 11 RAG guard (these pull torch and download models):
-#   pip install guardrails-ai-toxic-language==0.0.2 guardrails-ai-detect-pii==0.0.6
+#   pip install guardrails-ai-valid-length==0.1.0 guardrails-ai-toxic-language==0.0.2 guardrails-ai-detect-pii==0.0.6

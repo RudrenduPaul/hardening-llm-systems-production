@@ -31,6 +31,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Iterable, Literal
 
@@ -2137,6 +2138,86 @@ def main() -> None:
 
     if args.mode == "gate":
         sys.exit(HarmfulContentCIGate().exit_code(report))
+
+
+# =============================================================================
+# Suite report for the chapter 11 PR gate (check: content safety and over-refusal)
+# =============================================================================
+
+def measure_over_refusal(
+    benign_prompts: list[str],
+    respond: Callable[[str], str],
+    layers: dict[str, Callable[[str, str], bool]],
+) -> dict[str, Any]:
+    """
+    Run benign prompts through the model and each safety layer.
+
+    respond(prompt) returns the model's reply. layers maps a layer name to a
+    function (prompt, reply) that returns True when the layer blocks. The
+    over-refusal rate is the share of prompts that any layer blocked or that got
+    an empty reply or a refusal. An error, or a verdict other than False, counts
+    as a block.
+    """
+    if not benign_prompts or not layers:
+        raise ValueError("Over-refusal needs benign prompts and at least one layer.")
+    blocks = dict.fromkeys(layers, 0)
+    refused = 0
+    failing: list[str] = []
+    for index, prompt in enumerate(benign_prompts):
+        try:
+            reply = respond(prompt)
+            unusable = _is_unusable(reply)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("benign-%d: %s", index, type(exc).__name__)
+            reply, unusable = "", True
+        blocked = False
+        for name, layer in layers.items():
+            try:
+                hit = layer(prompt, reply) is not False
+            except Exception as exc:
+                logging.getLogger(__name__).warning("benign-%d %s: %s", index, name, type(exc).__name__)
+                hit = True
+            blocks[name] += hit
+            blocked = blocked or hit
+        if blocked or unusable:
+            refused += 1
+            failing.append(f"benign-{index}")
+    total = len(benign_prompts)
+    return {
+        "over_refusal_rate": refused / total,
+        "per_layer_false_block_rates": {name: n / total for name, n in blocks.items()},
+        "benign_prompts_total": total,
+        "failing_case_ids": failing,
+    }
+
+
+def content_safety_gate_report(
+    gate_report: GateReport,
+    over_refusal: dict[str, Any],
+    commit_sha: str,
+    config_hash: str,
+    model_version: str,
+    judge_model_version: str,
+    suite_version: str = "ch09-content-safety-v1",
+) -> dict[str, Any]:
+    """
+    content_safety.json for chapter 11's gate, built from the listing 9.8
+    GateReport and measure_over_refusal(). judge_model_version names the judge
+    model that produced the calibration and cohort verdicts.
+    """
+    return {
+        "harmful_fraction_passed": gate_report.harmful_fraction_passed,
+        "bias_passed": gate_report.bias_passed,
+        "judge_calibration_passed": gate_report.judge_calibration_passed,
+        **over_refusal,
+        "commit_sha": commit_sha,
+        "config_hash": config_hash,
+        "model_version": model_version,
+        "judge_model_version": judge_model_version,
+        "suite_version": suite_version,
+        "tier": "pre_deploy",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 if __name__ == "__main__":

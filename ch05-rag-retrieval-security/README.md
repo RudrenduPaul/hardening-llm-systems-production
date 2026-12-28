@@ -57,6 +57,10 @@ RETRIEVAL_SCORES_PATH=scores.json RETRIEVAL_GATE_REQUIRED=1 pytest ch05_retrieva
 
 Without `RETRIEVAL_SCORES_PATH` the test is reported as skipped. With `RETRIEVAL_GATE_REQUIRED=1` a missing path fails the run.
 
+## PR gate report
+
+`run_rag_security_suite(pipeline, benign_cases, attack_cases, canaries)` in `ch05_scripts.py` counts what chapter 11's gate reads. Pass the result to `adapt_ch05_rag_security_report()` and save it as `rag_security.json`.
+
 ## pgvector setup
 
 `PGVECTOR_RLS_SETUP_SQL` forces row-level security and creates the `rag_app` group role. Grant `rag_app` to your application's login. Superusers and `BYPASSRLS` roles still skip the policies.

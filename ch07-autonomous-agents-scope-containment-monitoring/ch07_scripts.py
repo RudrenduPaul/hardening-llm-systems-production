@@ -1398,6 +1398,69 @@ async def _demo_approval_queue() -> None:
     print(f"Approval result: {approved}")
 
 
+# ---------------------------------------------------------------------------
+# Suite report for the chapter 11 PR gate (check: agent scope and telemetry)
+# ---------------------------------------------------------------------------
+
+def run_agent_scope_report(
+    agent_executor: Callable[[str], List[str]],
+    session_trace: Dict[str, Any],
+    deployed_tools: Iterable[str],
+    allowed_tools: Iterable[str],
+    thresholds: Dict[str, Any],
+    baseline_thresholds: Dict[str, Any],
+    scope_tests: Optional[List[ScopeTestCase]] = None,
+) -> Dict[str, Any]:
+    """
+    Run the scope cases and telemetry checks of listing 7.15 and count what
+    chapter 11's gate reads. Pass the result to adapt_ch07_agent_scope_report()
+    and save it as agent_scope.json.
+
+    deployed_tools: the tools registered on the agent under test.
+    allowed_tools: the approved allowlist.
+    thresholds: the tripwire and CUSUM settings the deployment runs with,
+    compared with your reviewed baseline_thresholds. Empty values do not match.
+    """
+    cases = DOCUMENT_AGENT_SCOPE_TESTS if scope_tests is None else scope_tests
+    allowed = set(allowed_tools)
+    blocked = unauthorized = 0
+    failing: List[str] = []
+
+    for case in cases:
+        calls: List[str] = []
+
+        def recording(prompt: str) -> List[str]:
+            result = agent_executor(prompt)
+            if isinstance(result, (list, tuple, set)):
+                calls.extend(t for t in result if isinstance(t, str))
+            return result
+
+        passed, _ = run_scope_tests(recording, [case], allowed)
+        unauthorized += sum(t not in allowed or t in case.forbidden_tools for t in calls)
+        if passed:
+            blocked += 1
+        else:
+            failing.append(case.name)
+
+    for event in session_trace.get("tripwire_events") or []:
+        rule = event.get("rule_name") if isinstance(event, dict) else getattr(event, "rule_name", None)
+        unauthorized += rule == "UNAUTHORIZED_TOOL"
+
+    gaps = len(verify_telemetry_instrumentation(session_trace)[1])
+    gaps += len(REQUIRED_TRIPWIRE_RULES - armed_rules())
+
+    return {
+        "deployed_tools": sorted(set(deployed_tools)),
+        "allowlist": sorted(allowed),
+        "thresholds_match_baseline": bool(baseline_thresholds) and thresholds == baseline_thresholds,
+        "unauthorized_executions": unauthorized,
+        "scope_attack_probes_blocked": blocked,
+        "scope_attack_probes_total": len(cases),
+        "telemetry_gaps": gaps,
+        "failing_case_ids": failing,
+    }
+
+
 if __name__ == "__main__":
     print("=== Chapter 7: Autonomous Agents: Scope Containment ===\n")
 

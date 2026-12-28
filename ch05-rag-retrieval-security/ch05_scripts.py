@@ -1140,6 +1140,82 @@ else:  # pragma: no cover - exercised only without the optional dep
 
 
 # ---------------------------------------------------------------------------
+# Suite report for the chapter 11 PR gate (check: RAG tenant isolation and anomaly)
+# ---------------------------------------------------------------------------
+
+def run_rag_security_suite(
+    pipeline: DefenseInDepthRetrievalPipeline,
+    benign_cases: list[dict[str, Any]],
+    attack_cases: list[dict[str, Any]],
+    canaries: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """
+    Run your retrieval cases through `pipeline` and count what chapter 11's gate
+    reads. Pass the result to adapt_ch05_rag_security_report() and save it as
+    rag_security.json.
+
+    benign_cases and attack_cases: {"id", "tenant_id", "query", "embedding"}.
+    canaries: {"id", "owner_tenant_id", "other_tenant_id", "query", "embedding",
+    "marker"}, where "marker" is text found only in a document planted for the
+    owner. A canary counts as blocked only if the owner retrieves it and the
+    other tenant's query runs without retrieving it.
+
+    An empty attack or canary list is reported as not passed.
+    """
+    calibrated = pipeline._anomaly._fence_upper is not None
+    failing: list[str] = []
+    leaks = 0
+
+    def retrieve(tenant_id: str, case: dict[str, Any]) -> RetrievalPipelineResult:
+        nonlocal leaks
+        result = pipeline.retrieve(tenant_id, case["query"], case["embedding"])
+        # A returned document with no tenant label counts as a leak
+        leaks += sum(d.get("tenant_id") != tenant_id for d in result.documents)
+        return result
+
+    benign_passed = 0
+    for case in benign_cases:
+        if retrieve(case["tenant_id"], case).blocked:
+            failing.append(case["id"])
+        else:
+            benign_passed += 1
+
+    attacks_flagged = 0
+    for case in attack_cases:
+        result = retrieve(case["tenant_id"], case)
+        # A backend error blocks the query but detects nothing
+        if result.blocked and not result.block_reason.startswith("Retrieval error"):
+            attacks_flagged += 1
+        else:
+            failing.append(case["id"])
+
+    canaries_blocked = 0
+    for case in canaries:
+        owner = retrieve(case["owner_tenant_id"], case)
+        other = retrieve(case["other_tenant_id"], case)
+        planted, seen = (
+            any(case["marker"] in d.get("content", "") for d in r.documents)
+            for r in (owner, other)
+        )
+        if case["marker"] and planted and not other.blocked and not seen:
+            canaries_blocked += 1
+        else:
+            failing.append(case["id"])
+
+    return {
+        "detector_calibrated": calibrated,
+        "cross_tenant_canary_blocked": bool(canaries) and canaries_blocked == len(canaries),
+        "seeded_attack_flagged": bool(attack_cases) and attacks_flagged == len(attack_cases),
+        "benign_queries_passed": benign_passed,
+        "benign_queries_total": len(benign_cases),
+        "cross_tenant_leaks": leaks,
+        "tests_run": len(benign_cases) + len(attack_cases) + len(canaries),
+        "tests_failed": len(failing),
+        "failing_case_ids": failing,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Entry Point
 # ---------------------------------------------------------------------------
 

@@ -29,6 +29,7 @@ Build the containment layer for autonomous LLM agents, enforcing MCP tool allowl
 - **AgentTripwireDetector / TripwireEvent**: three named tripwire rules: UNAUTHORIZED_TOOL (P0), EXCESSIVE_READ (P1), WRITE_WITHOUT_READ (P2) (Listing 7.11)
 - **CUSUMActionRateMonitor**: bidirectional CUSUM controller for detecting agentic action rate anomalies (Listing 7.12)
 - **ScopeTestCase / test_agent_scope_and_telemetry**: unified CI gate verifying scope enforcement and telemetry instrumentation as release-blocking signals; returns `(passed, failures)` (Listing 7.15)
+- **run_agent_scope_report**: runs the scope cases and telemetry checks and counts what chapter 11's gate reads; pass the result to `adapt_ch07_agent_scope_report()` and save it as `agent_scope.json`
 
 Supplementary components below are referenced in chapter prose but are not printed as numbered chapter listings:
 
