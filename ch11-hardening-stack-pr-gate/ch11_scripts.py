@@ -741,6 +741,9 @@ class PresidioMiddleware:
     Entities detected (default): PERSON, EMAIL_ADDRESS, PHONE_NUMBER,
     CREDIT_CARD, US_SSN, IBAN_CODE, IP_ADDRESS, LOCATION.
 
+    Presidio scores a phone number 0.4 without nearby context words, so phone
+    numbers use PHONE_SCORE_THRESHOLD; other entities use score_threshold.
+
     Usage (FastAPI):
         app = FastAPI()
         app.add_middleware(PresidioMiddleware, score_threshold=0.7)
@@ -758,6 +761,7 @@ class PresidioMiddleware:
         "IP_ADDRESS",
         "LOCATION",
     ]
+    PHONE_SCORE_THRESHOLD = 0.4
 
     def __init__(self, app: "Any", score_threshold: float = 0.7) -> None:
         self.app = app
@@ -793,12 +797,18 @@ class PresidioMiddleware:
             detected value itself is not returned, so it cannot reach a log.
         """
         self._ensure_initialized()
-        results = self._analyzer.analyze(
+        phone_threshold = min(self.score_threshold, self.PHONE_SCORE_THRESHOLD)
+        found = self._analyzer.analyze(
             text=text,
             entities=self.DEFAULT_ENTITIES,
             language=language,
-            score_threshold=self.score_threshold,
+            score_threshold=phone_threshold,
         )
+        results = [
+            r for r in found
+            if r.score >= (phone_threshold if r.entity_type == "PHONE_NUMBER"
+                           else self.score_threshold)
+        ]
         detections = [
             {
                 "entity_type": r.entity_type,

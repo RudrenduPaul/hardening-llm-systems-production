@@ -1241,3 +1241,18 @@ def test_ch09_over_refusal_fails_closed():
     assert over["per_layer_false_block_rates"] == {"layer": 1.0}
     with pytest.raises(ValueError):
         ch09.measure_over_refusal([], lambda p: "ok", {"layer": broken})
+
+
+def test_phone_numbers_use_a_lower_score_threshold():
+    from types import SimpleNamespace as NS
+    from ch11_scripts import PresidioMiddleware
+
+    text = "Call +1 123-456-7890 about Sam"
+    hits = [NS(entity_type="PHONE_NUMBER", start=5, end=20, score=0.4),
+            NS(entity_type="PERSON", start=27, end=30, score=0.4)]
+    mw = PresidioMiddleware(app=None, score_threshold=0.7)
+    mw._initialized = True
+    mw._analyzer = NS(analyze=lambda **kw: [h for h in hits if h.score >= kw["score_threshold"]])
+    mw._anonymizer = NS(anonymize=lambda text, analyzer_results: NS(text=text))
+    _, detections = mw.scrub(text)
+    assert [d["entity_type"] for d in detections] == ["PHONE_NUMBER"]
