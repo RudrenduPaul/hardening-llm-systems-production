@@ -6,15 +6,7 @@
 
 This appendix is a practical reference for the full toolchain used in this book. Each entry provides a package version, an installation command, a minimal Python example, and a cross-reference to the chapter that covers the tool. Most examples call a hosted model or database and need the API keys, services or configuration files they name.
 
-Run `pip install -r requirements.txt -c constraints.txt` from the repository root to install the shared toolchain. Some tools need a virtual environment of their own:
-
-| Tool | Why it is separate | Install in the new environment |
-|---|---|---|
-| PyRIT scan (C.5.2, Chapter 6) | The scan is written for `pyrit==0.6.0`, which cannot share an environment with `guardrails-ai` | `pip install -r ch06-red-teaming/requirements.txt` |
-| Arize Phoenix (C.6.1) | `arize-phoenix==4.5.0` does not import with the newer libraries locked in `constraints.txt` | `pip install arize-phoenix==4.5.0 "pydantic>=2.7,<2.10" "uvicorn<0.36" "numpy<2" "pyarrow<21" pytz opentelemetry-sdk==1.24.0 opentelemetry-exporter-otlp==1.24.0` |
-| Portkey (C.8.2) | `portkey-ai==1.3.0` does not import with `openai` 1.66 or later | `pip install portkey-ai==1.3.0 "openai>=1.35,<1.36" "httpx<0.28"` |
-| LlamaIndex Pinecone store (Chapter 11) | It installs `pinecone` 7 or later, which clashes with `pinecone-client==4.1.0` (Python 3.11+) | `pip install llama-index==0.14.24 llama-index-vector-stores-pinecone==0.10.0` |
-| LiteLLM proxy server (Chapter 11) | It needs a newer `openai` than the application code | `pip install -r ch11-hardening-stack-pr-gate/requirements-gateway.txt` |
+Run `pip install -r requirements.txt -c constraints.txt` from the repository root to install the shared toolchain.
 
 ---
 
@@ -39,7 +31,8 @@ print(response.content)
 ```python
 # LlamaIndex: Data framework for LLM RAG applications
 # pip install llama-index==0.14.24
-# (the Pinecone store plugin used in Chapter 11 needs its own environment, see the table above)
+# Pinecone store plugin used in Chapter 11, in its own virtual environment:
+# pip install llama-index==0.14.24 llama-index-vector-stores-pinecone==0.10.0
 from llama_index.core import VectorStoreIndex, SimpleDirectoryReader
 
 documents = SimpleDirectoryReader("./docs").load_data()
@@ -346,8 +339,7 @@ print(f"Garak: {failed} failures out of {total} evaluated outputs")
 
 ```python
 # PyRIT: Python Risk Identification Toolkit for generative AI
-# Separate environment: pip install -r ch06-red-teaming/requirements.txt  (pyrit==0.6.0)
-# The root requirements.txt installs pyrit==0.7.0, which this code does not target.
+# In its own virtual environment: pip install -r ch06-red-teaming/requirements.txt
 # PyRIT 0.6.0 reads the OpenAI key from OPENAI_KEY, not OPENAI_API_KEY.
 import asyncio
 
@@ -406,7 +398,9 @@ tests:
 
 ```python
 # Arize Phoenix: AI observability and evaluation platform
-# Separate environment (see the table at the start of this appendix): arize-phoenix==4.5.0
+# In its own virtual environment:
+# pip install arize-phoenix==4.5.0 "pydantic>=2.7,<2.10" "uvicorn<0.36" "numpy<2" "pyarrow<21" \
+#   pytz opentelemetry-sdk==1.24.0 opentelemetry-exporter-otlp==1.24.0
 import phoenix as px
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -535,7 +529,8 @@ print(response.choices[0].message.content)
 
 ```python
 # Portkey: AI Gateway for production LLMs
-# Separate environment (see the table at the start of this appendix): portkey-ai==1.3.0
+# In its own virtual environment:
+# pip install portkey-ai==1.3.0 "openai>=1.35,<1.36" "httpx<0.28"
 from portkey_ai import Portkey
 import os
 
@@ -574,11 +569,11 @@ garak==0.11.0                # red-teaming in CI
 ```
 llama-index==0.14.24
 pinecone-client==4.1.0       # or weaviate-client==4.23.0 / qdrant-client==1.9.0
-# llama-index-vector-stores-pinecone==0.10.0 goes in a separate environment, without pinecone-client
+# llama-index-vector-stores-pinecone==0.10.0 is installed in its own environment
 guardrails-ai==0.6.8         # output validation
 presidio-analyzer==2.2.354
 litellm==1.72.6
-arize-phoenix==4.5.0         # observability + RAG evaluation (separate environment)
+arize-phoenix==4.5.0         # observability + RAG evaluation
 ragas>=0.2.15,<0.3           # RAG evaluation in CI
 garak==0.11.0
 ```
@@ -595,7 +590,7 @@ litellm==1.72.6
 langfuse==2.28.0
 opentelemetry-sdk==1.24.0    # agent span instrumentation
 deepeval>=0.21.71,<0.22
-pyrit==0.6.0                 # agent red-teaming in CI (separate environment, Chapter 6)
+pyrit==0.6.0                 # agent red-teaming in CI
 garak==0.11.0
 ```
 
@@ -620,7 +615,7 @@ Use this checklist when deploying or integrating a Model Context Protocol (MCP) 
 
 ## C.11 Complete requirements.txt for the companion repository
 
-This is a copy of `requirements.txt` at the repository root, taken on 2026-12-28 (only the header punctuation differs). If the two differ, `requirements.txt` in the repository is the current one.
+This is a copy of `requirements.txt` at the repository root, taken on 2026-12-28 (explanatory comments are shortened). If the two differ, `requirements.txt` in the repository is the current one.
 
 ```
 # ============================================================
@@ -659,7 +654,6 @@ langchain-openai==0.2.0
 langgraph==0.2.22
 llama-index==0.14.24
 haystack-ai==2.3.1
-# Chapter 5 listing 5.6: Haystack HTMLToDocument imports trafilatura, which haystack-ai does not install
 trafilatura==2.2.0
 
 # ============================================================
@@ -672,8 +666,6 @@ anthropic>=0.77.0,<1.0
 # Vector Stores
 # ============================================================
 pinecone-client==4.1.0
-# Chapter 11 RAG builder: llama-index-vector-stores-pinecone==0.10.0 installs the pinecone package (7.0+, Python 3.11+),
-# which ships the same module as pinecone-client and cannot share an environment with it. Install it separately.
 weaviate-client==4.23.0
 qdrant-client==1.9.0
 SQLAlchemy==2.0.28
@@ -694,17 +686,13 @@ spacy==3.7.4
 # Red-Teaming & Evaluation
 # ============================================================
 garak==0.11.0
-# The chapter 6 PyRIT scan needs pyrit==0.6.0 in its own environment: 0.6.0 cannot be
-# installed next to guardrails-ai, and 0.7.0 does not accept the arguments the scan passes.
 pyrit==0.7.0
 deepeval>=0.21.71,<0.22
-# deepeval 0.21.x calls sentry_sdk.init() with options that sentry-sdk 3.0 removed
 sentry-sdk>=2.0,<3.0
 ragas>=0.2.15,<0.3
 bert-score>=0.3.13,<0.4
 rouge-score>=0.1.2,<0.2
 datasets>=2.20.0,<4.0
-# pyarrow 21+ may need NumPy 2, which this file holds below 2.0
 pyarrow>=17.0,<21.0
 
 # ============================================================
@@ -718,7 +706,6 @@ opentelemetry-exporter-otlp==1.24.0
 # ============================================================
 # LLM Gateway / Routing
 # ============================================================
-# Client library only: never run the proxy from this install (see ch11 requirements-gateway.txt).
 litellm==1.72.6
 portkey-ai==1.3.0
 
@@ -730,8 +717,6 @@ scikit-learn>=1.5.0,<2.0
 numpy>=1.26.4,<2.0
 textblob>=0.18.0,<1.0
 sentence-transformers==2.6.0
-# torch comes in through sentence-transformers and llm-guard. With torch 2.16, transformers 4.57
-# cannot import DebertaV2ForSequenceClassification (chapter 4 detector)
 torch<2.16
 matplotlib>=3.9.0,<4.0
 tiktoken==0.7.0
@@ -761,15 +746,6 @@ tenacity==8.2.3
 # ============================================================
 pytest>=8.2.0,<9.0
 pytest-asyncio==0.23.6
-
-# ============================================================
-# Security note (pip-audit, 2026-10-26)
-# Pins kept to match the manuscript's listings still report advisories:
-#   langchain 0.3.27 (fixed in 0.3.30), langchain-openai 0.2.0, langgraph 0.2.22,
-#   sentence-transformers 2.6.0, datasets 2.x, pytest 8.2.0
-# Upgrade after re-verifying the listings against newer APIs.
-# deepeval and litellm were not auditable by pip-audit; check their advisories manually.
-# ============================================================
 
 # Optional, chapter 9 listing 9.6 and the chapter 11 RAG guard (these pull torch and download models):
 #   pip install guardrails-ai-valid-length==0.1.0 guardrails-ai-toxic-language==0.0.2 guardrails-ai-detect-pii==0.0.6
