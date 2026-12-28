@@ -30,6 +30,15 @@ jobs:
           python "$CHAPTER/ch11_scripts.py" manifest \
             --config "$CHAPTER/deployment.example.json" \
             --commit-sha "$COMMIT_SHA" --output manifest.json
+      # RAG deployments: run chapter 5's retrieval security tests before the gate.
+      # The gate reads rag_security.json; it does not run this module itself.
+      - name: Run the chapter 5 retrieval security tests
+        env:
+          RETRIEVAL_GATE_REQUIRED: "1"
+          RETRIEVAL_SCORES_PATH: ${{ github.workspace }}/retrieval-scores.json  # from your evaluation job
+        run: |
+          pip install -r requirements.txt -c constraints.txt
+          python -m pytest ch05-rag-retrieval-security/ch05_retrieval_security_tests.py
       # Add your evaluation and scan steps here (or download their artifacts).
       # Each one writes gate-reports/<name>.json with the manifest's commit_sha
       # and config_hash (see README.md). Do not commit report files.

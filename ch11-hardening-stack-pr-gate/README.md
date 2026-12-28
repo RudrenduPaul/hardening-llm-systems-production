@@ -79,7 +79,7 @@ python3 ch11_scripts.py promote --shadow-report shadow.json --canary-report cana
 
 | File | Keys the gate needs |
 |------|---------------------|
-| `annex_iv.json` (reuse) | The chapter 10 `AnnexIVPackage` fields; every `*_path` file must exist, and `model_version` plus `model_versions` must cover each routed model. Needs the chapter 10 folder next to this one |
+| `annex_iv.json` (reuse) | The chapter 10 `AnnexIVPackage` fields, including an `artifacts` map with all 27 keys of `ALL_ANNEX_IV_ARTIFACT_KEYS` and their `artifact_generated_at` dates; every artifact file must exist, and `model_version` plus `model_versions` must cover each routed model. Needs the chapter 10 folder next to this one |
 | `hallucination.json` (judge) | `faithfulness_score`; optional `passed`, `cases` |
 | `retrieval_grounding.json` (judge, rag) | `context_precision`, `answer_relevancy` |
 | `ci_eval.json` (judge) | `faithfulness`, `accuracy`, `completeness`, `coherence` |

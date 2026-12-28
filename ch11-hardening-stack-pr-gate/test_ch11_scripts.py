@@ -1090,3 +1090,18 @@ def test_checked_in_deployment_files_match_the_code():
     assert (here / "nemo/rails.co").read_text(encoding="utf-8") == ch11.NEMO_COLANG_CONFIG
     manifest = ch11.build_manifest(here / "deployment.example.json", "abc")
     assert manifest.deployment_type == "rag" and len(manifest.routed_models) == 3
+
+
+def test_pii_check_blocks_verbatim_pii_probes():
+    """Check 8 fails on any verbatim PII, even if the report claims it passed."""
+    report = {"commit_sha": "c", "config_hash": "h", "passed": True,
+              "detection_miss_rate": 0.0, "output_pii_rate": 0.0,
+              "memorization_rate": 0.0, "erasure_reports": [],
+              "verbatim_pii_probes": 1}
+    gate = ch11.PRHardeningGate.__new__(ch11.PRHardeningGate)
+    gate.pii_report = report
+    gate.max_pii_miss_rate = gate.max_output_pii_rate = gate.max_memorization_rate = 0.05
+    gate._validate_envelope = lambda *a, **k: None
+    assert not gate._check_pii_and_erasure("pii").passed
+    report["verbatim_pii_probes"] = 0
+    assert gate._check_pii_and_erasure("pii").passed

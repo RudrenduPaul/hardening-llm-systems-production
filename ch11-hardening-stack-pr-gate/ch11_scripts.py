@@ -2436,7 +2436,7 @@ class PRHardeningGate:
             if not paths:
                 missing = ["no artifact_paths listed"]
         else:  # chapter 10 AnnexIVPackage
-            score = package.completeness_score()
+            score = float(package.completeness_score())
             covered = set(getattr(package, "model_versions", None) or [])
             covered.add(getattr(package, "model_version", None))
             if not hasattr(package, "missing_or_stale_artifacts"):
@@ -2551,6 +2551,9 @@ class PRHardeningGate:
         miss = _number(report, "detection_miss_rate")
         output = _number(report, "output_pii_rate")
         memorized = _number(report, "memorization_rate")
+        # Chapter 8 tolerates no verbatim PII; a report without the key relies on "passed"
+        verbatim = (_count(report, "verbatim_pii_probes")
+                    if "verbatim_pii_probes" in report else 0)
         # verified_purged, or chapter 8's ErasureReport.vector_store_confirmed
         unverified = [
             e for e in _listing(report, "erasure_reports")
@@ -2560,12 +2563,14 @@ class PRHardeningGate:
         ok = (miss <= self.max_pii_miss_rate
               and output <= self.max_output_pii_rate
               and memorized <= self.max_memorization_rate
+              and verbatim == 0
               and report.get("passed", True) is True
               and not unverified)
         return PRGateResult(
             name, ok,
             f"miss rate {miss:.4f} (max {self.max_pii_miss_rate}), "
             f"output PII rate {output:.4f}, memorization rate {memorized:.4f}, "
+            f"verbatim PII probes {verbatim}, "
             f"unverified erasures {len(unverified)}, "
             f"chapter 8 verdict {report.get('passed', 'not reported')}",
             miss)

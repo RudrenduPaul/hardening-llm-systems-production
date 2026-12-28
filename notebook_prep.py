@@ -56,22 +56,22 @@ CHAPTERS: list[tuple[str, str, str]] = [
         "matplotlib",
     ),
     (
-        "ch07-autonomous-agents-scope-containment",
+        "ch07-autonomous-agents-scope-containment-monitoring",
         "ch07",
         "langgraph==0.2.0 langchain-openai==0.2.0",
     ),
     (
-        "ch08-agent-telemetry-incident-response",
+        "ch08-pii-memorization-right-to-erasure",
         "ch08",
         "sentence-transformers==2.6.0 opentelemetry-sdk==1.21.0 langfuse==2.28.0",
     ),
     (
-        "ch09-data-leakage-bias-pii",
+        "ch09-bias-harmful-output-content-safety",
         "ch09",
         "scipy matplotlib textblob presidio-analyzer==2.2.354 presidio-anonymizer==2.2.354",
     ),
     (
-        "ch10-eu-ai-act-nist-compliance",
+        "ch10-eu-ai-act-nist-engineering-artifacts",
         "ch10",
         "pyyaml pydantic>=2.0",
     ),
