@@ -2,9 +2,8 @@
 
 Companion to the sidebar "US employment and lending disparate-impact landscape" (section 9.2.3).
 
-Recorded on 2026-12-27 from the Chapter 9 revision. These entries were not independently
-re-verified on that date. Check the linked primary sources before relying on them. This is
-engineering context, not legal advice.
+Recorded on 2026-12-27 from the Chapter 9 revision. Check the linked primary sources for current
+status. This is engineering context, not legal advice.
 
 ## Disparate impact under Title VII
 

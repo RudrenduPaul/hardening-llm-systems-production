@@ -24,7 +24,7 @@ Implements:
 Requirements:
     openai>=1.35.0,<2.0
     deepeval>=0.21.71,<0.22
-    sentry-sdk>=2.0,<3.0   # deepeval 0.21 does not import with sentry-sdk 3
+    sentry-sdk>=2.0,<3.0
     ragas>=0.2.15,<0.3
     scikit-learn>=1.5.0,<2.0
     scipy>=1.13.0,<2.0

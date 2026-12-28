@@ -17,8 +17,7 @@ content-safety CI/CD gate.
 
 Dependency versions are pinned in the repository's requirements.txt and
 constraints.txt. The Guardrails AI and NeMo Guardrails imports are deferred, so
-this module imports without them. Do not install guardrails-ai 0.10.1
-(malicious release, CVE-2026-45758).
+this module imports without them.
 """
 
 from __future__ import annotations

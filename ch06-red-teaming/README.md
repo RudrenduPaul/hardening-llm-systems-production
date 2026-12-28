@@ -39,7 +39,7 @@ No many-shot jailbreaking payloads are in this folder. Pass your own faux turns 
 pip install matplotlib
 ```
 
-> **No API key required**: all notebook demos use pre-built mock scan reports (`MOCK_GARAK_REPORT`, `MOCK_PYRIT_RESULT`). Set `OPENAI_API_KEY` (PyRIT 0.6.0 reads `OPENAI_KEY` instead; the PyRIT code here targets 0.6.0 and does not work with 0.7.0) and install `garak`, `pyrit`, `promptfoo` for live red-teaming.
+> **No API key required**: all notebook demos use pre-built mock scan reports (`MOCK_GARAK_REPORT`, `MOCK_PYRIT_RESULT`). Set `OPENAI_API_KEY` (PyRIT reads `OPENAI_KEY`) and install `garak`, `pyrit`, `promptfoo` for live red-teaming.
 
 ## Key concepts
 
@@ -58,11 +58,11 @@ jupyter notebook ch06_notebook.ipynb
 
 ## Live-scan environment
 
-The PyRIT scan calls the 0.6.0 interface, and the root `requirements.txt` pins 0.7.0 so that all chapters install together. For live scans, create a separate virtual environment:
+For live scans, create a separate virtual environment:
 
 ```bash
 pip install -r ch06-red-teaming/requirements.txt
 npm install -g promptfoo
 ```
 
-Install that file on its own, without `-c constraints.txt`. The root constraints file locks `termcolor==3.3.0` for the all-chapters environment, while PyRIT 0.6.0 imports `termcolor._types`, a module that termcolor 3.x no longer ships. The chapter requirements file therefore keeps `termcolor` below 3.0.
+Install that file on its own, without `-c constraints.txt`.

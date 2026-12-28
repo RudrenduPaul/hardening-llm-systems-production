@@ -1,5 +1,4 @@
 # Chapter 6 live red-team scan. Use a separate virtual environment:
-# pyrit 0.6.0 cannot share one with the root requirements.txt.
 # Versions stay inside the limits of the root requirements.txt.
 garak==0.11.0
 pyrit==0.6.0
@@ -12,6 +11,5 @@ numpy>=1.26.4,<2.0
 datasets>=3.0.0,<4.0
 transformers>=4.57,<5.0
 torch<2.16
-# termcolor 3.x removed a module that pyrit 0.6.0 imports
 termcolor>=2.4.0,<3.0
 pytest>=8.2.0,<9.0

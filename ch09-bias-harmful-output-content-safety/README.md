@@ -35,7 +35,6 @@ pip install "openai>=1.30.0" "textblob>=0.17.0" "scipy>=1.11.0" "numpy>=1.26.0" 
 
 # Optional, only needed to run Listing 9.5 / 9.6 directly
 pip install "nemoguardrails==0.12.0" "guardrails-ai==0.6.8"
-# Do not install guardrails-ai 0.10.1 (malicious release, CVE-2026-45758)
 # Validators for Listing 9.6
 pip install guardrails-ai-toxic-language guardrails-ai-detect-pii
 ```

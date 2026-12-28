@@ -34,7 +34,7 @@ langchain-openai==0.2.0
 langgraph==0.2.22
 llama-index==0.14.24
 haystack-ai==2.3.1
-# Chapter 5 listing 5.6: Haystack HTMLToDocument imports trafilatura, which haystack-ai does not install
+# Chapter 5 listing 5.6
 trafilatura==2.2.0
 
 # ============================================================
@@ -47,8 +47,7 @@ anthropic>=0.77.0,<1.0
 # Vector Stores
 # ============================================================
 pinecone-client==4.1.0
-# Chapter 11 RAG builder: llama-index-vector-stores-pinecone==0.10.0 installs the pinecone package (7.0+, Python 3.11+),
-# which ships the same module as pinecone-client and cannot share an environment with it. Install it separately.
+# Chapter 11 RAG builder plugin llama-index-vector-stores-pinecone==0.10.0: install in its own environment.
 weaviate-client==4.23.0
 qdrant-client==1.9.0
 SQLAlchemy==2.0.28
@@ -69,17 +68,14 @@ spacy==3.7.4
 # Red-Teaming & Evaluation
 # ============================================================
 garak==0.11.0
-# The chapter 6 PyRIT scan needs pyrit==0.6.0 in its own environment: 0.6.0 cannot be
-# installed next to guardrails-ai, and 0.7.0 does not accept the arguments the scan passes.
+# Chapter 6 live scan: see ch06-red-teaming/requirements.txt
 pyrit==0.7.0
 deepeval>=0.21.71,<0.22
-# deepeval 0.21.x calls sentry_sdk.init() with options that sentry-sdk 3.0 removed
 sentry-sdk>=2.0,<3.0
 ragas>=0.2.15,<0.3
 bert-score>=0.3.13,<0.4
 rouge-score>=0.1.2,<0.2
 datasets>=2.20.0,<4.0
-# pyarrow 21+ may need NumPy 2, which this file holds below 2.0
 pyarrow>=17.0,<21.0
 
 # ============================================================
@@ -93,7 +89,7 @@ opentelemetry-exporter-otlp==1.24.0
 # ============================================================
 # LLM Gateway / Routing
 # ============================================================
-# Client library only: never run the proxy from this install (see ch11 requirements-gateway.txt).
+# LiteLLM proxy server: see ch11-hardening-stack-pr-gate/requirements-gateway.txt
 litellm==1.72.6
 portkey-ai==1.3.0
 
@@ -105,8 +101,6 @@ scikit-learn>=1.5.0,<2.0
 numpy>=1.26.4,<2.0
 textblob>=0.18.0,<1.0
 sentence-transformers==2.6.0
-# torch comes in through sentence-transformers and llm-guard. With torch 2.16, transformers 4.57
-# cannot import DebertaV2ForSequenceClassification (chapter 4 detector)
 torch<2.16
 matplotlib>=3.9.0,<4.0
 tiktoken==0.7.0
@@ -136,15 +130,6 @@ tenacity==8.2.3
 # ============================================================
 pytest>=8.2.0,<9.0
 pytest-asyncio==0.23.6
-
-# ============================================================
-# Security note (pip-audit, 2026-10-26)
-# Pins kept to match the manuscript's listings still report advisories:
-#   langchain 0.3.27 (fixed in 0.3.30), langchain-openai 0.2.0, langgraph 0.2.22,
-#   sentence-transformers 2.6.0, datasets 2.x, pytest 8.2.0
-# Upgrade after re-verifying the listings against newer APIs.
-# deepeval and litellm were not auditable by pip-audit; check their advisories manually.
-# ============================================================
 
 # Optional, chapter 9 listing 9.6 and the chapter 11 RAG guard (these pull torch and download models):
 #   pip install guardrails-ai-valid-length==0.1.0 guardrails-ai-toxic-language==0.0.2 guardrails-ai-detect-pii==0.0.6

@@ -34,7 +34,7 @@ Model IDs come from environment variables: `LLM_PRIMARY_MODEL`, `LLM_FALLBACK_MO
 
 ## Gateway proxy
 
-Run the LiteLLM proxy server from its own environment with `pip install -r requirements-gateway.txt` (1.106.2). The application code keeps the `litellm==1.72.6` client library (`guardrails-ai` and `garak` depend on litellm too). Use that install only to call the proxy: its published advisories (checked December 2026) describe proxy server features, so never run `litellm --config` from it. A proxy-wide budget is enforced only with a database connected.
+Run the LiteLLM proxy server from its own environment with `pip install -r requirements-gateway.txt` (1.106.2). The application code uses the `litellm==1.72.6` client library to call the proxy. Start the proxy only from the gateway environment. A proxy-wide budget is enforced only with a database connected.
 
 ## Prerequisites
 
@@ -50,7 +50,7 @@ pip install nemoguardrails==0.12.0 guardrails-ai==0.6.8 litellm==1.72.6 \
             langgraph==0.2.22 "fastapi>=0.110.0"
 ```
 
-The RAG builder (`build_hardened_rag_app()`) also needs `llama-index-vector-stores-pinecone==0.10.0`. That plugin installs the `pinecone` package (version 7 or later, Python 3.11+), which ships the same `pinecone` module as `pinecone-client==4.1.0` from the book's shared `requirements.txt`, so install it in its own environment and leave `pinecone-client` out of that one.
+The RAG builder (`build_hardened_rag_app()`) also needs `llama-index-vector-stores-pinecone==0.10.0`. Install it in its own environment (Python 3.11+), without `pinecone-client`.
 
 Guardrails AI also needs its validator packages: `pip install guardrails-ai-valid-length guardrails-ai-toxic-language==0.0.2`. Presidio needs `python -m spacy download en_core_web_lg`.
 
