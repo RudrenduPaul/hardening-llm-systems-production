@@ -202,7 +202,7 @@ Meta. (2025, October 31). *Agents Rule of Two: A practical approach to AI agent 
 
 Beurer-Kellner, L., and Fischer, M. (2025, April 1). *MCP security notification: Tool poisoning attacks.* Invariant Labs. https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks
 
-Koi Security. (2025, September). *[Report on the malicious postmark-mcp npm package].* https://www.koi.security/blog/postmark-mcp-npm-malicious-backdoor-email-theft (original page no longer online; archived copy: http://web.archive.org/web/20250929094654/https://www.koi.security/blog/postmark-mcp-npm-malicious-backdoor-email-theft)
+Koi Security. (2025, September). *[Report on the malicious postmark-mcp npm package].* https://www.koi.security/blog/postmark-mcp-npm-malicious-backdoor-email-theft (original page no longer online: as of December 2026 the link redirects through koi.ai to a Palo Alto Networks product page, https://www.paloaltonetworks.com/cortex/agentic-endpoint-security; archived copy: http://web.archive.org/web/20250929094654/https://www.koi.security/blog/postmark-mcp-npm-malicious-backdoor-email-theft)
 
 OWASP Gen AI Security Project. (n.d.). *ASI03: Identity and privilege abuse.* https://genai.owasp.org/agentic-applications-2026/asi03-identity-and-privilege-abuse
 
