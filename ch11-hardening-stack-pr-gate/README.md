@@ -34,7 +34,7 @@ Model IDs come from environment variables: `LLM_PRIMARY_MODEL`, `LLM_FALLBACK_MO
 
 ## Gateway proxy
 
-Run the LiteLLM proxy server from its own environment with `pip install -r requirements-gateway.txt` (1.106.2). The application code keeps the `litellm==1.72.6` client library, which has published advisories: check them before you expose it. A proxy-wide budget is enforced only with a database connected.
+Run the LiteLLM proxy server from its own environment with `pip install -r requirements-gateway.txt` (1.106.2). The application code keeps the `litellm==1.72.6` client library (`guardrails-ai` and `garak` depend on litellm too). Use that install only to call the proxy: its published advisories (checked December 2026) describe proxy server features, so never run `litellm --config` from it. A proxy-wide budget is enforced only with a database connected.
 
 ## Prerequisites
 
