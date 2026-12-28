@@ -1069,7 +1069,7 @@ def _require_nemoguardrails():
     except ImportError as exc:  # pragma: no cover - exercised only without the optional dep
         raise ImportError(
             "nemoguardrails is required for NeMo Guardrails classification. "
-            "Install with: pip install 'nemoguardrails>=0.9.0,<0.25.0'"
+            "Install with: pip install 'nemoguardrails==0.12.0'"
         ) from exc
     return LLMRails, RailsConfig, action
 
@@ -1140,7 +1140,7 @@ def build_harmful_content_guard(
     except ImportError as exc:  # pragma: no cover - exercised only without the optional dep
         raise ImportError(
             "guardrails-ai and its two validators are required for the harmful-content "
-            "guard. Install with: pip install 'guardrails-ai>=0.4.0' "
+            "guard. Install with: pip install 'guardrails-ai==0.6.8' "
             "guardrails-ai-toxic-language guardrails-ai-detect-pii"
         ) from exc
 

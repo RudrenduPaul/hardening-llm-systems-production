@@ -765,8 +765,8 @@ pytest-asyncio==0.23.6
 # ============================================================
 # Security note (pip-audit, 2026-10-26)
 # Pins kept to match the manuscript's listings still report advisories:
-#   langchain 0.3.27 (fixed in 0.3.30), langchain-openai 0.2.0, langgraph 0.2.0,
-#   llama-index 0.11.0, sentence-transformers 2.6.0, datasets 2.x, pytest 8.2.0
+#   langchain 0.3.27 (fixed in 0.3.30), langchain-openai 0.2.0, langgraph 0.2.22,
+#   sentence-transformers 2.6.0, datasets 2.x, pytest 8.2.0
 # Upgrade after re-verifying the listings against newer APIs.
 # deepeval and litellm were not auditable by pip-audit; check their advisories manually.
 # ============================================================
