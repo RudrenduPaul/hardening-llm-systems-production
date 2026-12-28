@@ -9,13 +9,13 @@ Dependency pins:
   openai>=1.66.0,<2.0
   anthropic>=0.77.0,<1.0
   pinecone-client==4.1.0
-  psycopg2-binary==2.9.9
-  weaviate-client==4.5.4
+  psycopg2-binary==2.9.13
+  weaviate-client==4.23.0
 
 Install:
   pip install presidio-analyzer==2.2.354 presidio-anonymizer==2.2.354 \\
               "openai>=1.66.0,<2.0" "anthropic>=0.77.0,<1.0" pinecone-client==4.1.0 \\
-              psycopg2-binary==2.9.9 weaviate-client==4.5.4
+              psycopg2-binary==2.9.13 weaviate-client==4.23.0
   python -m spacy download en_core_web_lg
 
 Run:
@@ -1164,7 +1164,7 @@ def execute_right_to_erasure(
 # =============================================================================
 # Listing 8.10: Right-to-erasure for pgvector
 # =============================================================================
-# psycopg2-binary==2.9.9
+# psycopg2-binary==2.9.13
 
 
 def pgvector_erasure(
@@ -1208,7 +1208,7 @@ def pgvector_erasure(
 # =============================================================================
 # Listing 8.11: Right-to-erasure for Weaviate
 # =============================================================================
-# weaviate-client==4.5.4
+# weaviate-client==4.23.0
 
 
 def weaviate_erasure(
