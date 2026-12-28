@@ -583,7 +583,7 @@ def run_guardrails_ai_rag(
 
 # Same text as litellm_config.yaml (Listing 11.4).
 LITELLM_CONFIG_YAML = f"""\
-# litellm==1.72.6
+# Proxy server: litellm[proxy]==1.106.2 in its own environment (requirements-gateway.txt)
 # litellm_config.yaml: mount into your LiteLLM proxy container
 model_list:
   - model_name: primary-chat

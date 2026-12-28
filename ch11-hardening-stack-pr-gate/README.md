@@ -32,6 +32,10 @@ Assemble the six hardening layers built across Chapters 2–10 into a single PR-
 
 Model IDs come from environment variables: `LLM_PRIMARY_MODEL`, `LLM_FALLBACK_MODEL`, `LLM_FAST_MODEL`, `LLM_SELF_CHECK_MODEL` and `LLM_JUDGE_MODEL`. `litellm_config.yaml` and `nemo/config.yml` hold the defaults. If you change a variable, regenerate both files with `write_litellm_proxy_config()` and `write_nemo_config()`.
 
+## Gateway proxy
+
+Run the LiteLLM proxy server from its own environment with `pip install -r requirements-gateway.txt` (1.106.2). The application code keeps the `litellm==1.72.6` client library, which has published advisories: check them before you expose it. A proxy-wide budget is enforced only with a database connected.
+
 ## Prerequisites
 
 ```bash
