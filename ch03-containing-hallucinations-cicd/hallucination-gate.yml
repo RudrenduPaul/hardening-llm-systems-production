@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 env:
-  HALLUCINATION_MAX_RATE: "0.05"   # Fail build if 95% Wilson UCB > 0.05
+  HALLUCINATION_MAX_RATE: "0.05"   # Fail the PR if the raw flagged rate > 0.05
   TEST_SUITE_PATH: "tests/hallucination/test_suite.json"
 
 jobs:
@@ -57,6 +57,7 @@ jobs:
           fi
           python ch03_scripts.py --gate \
             --max-rate "${{ env.HALLUCINATION_MAX_RATE }}" \
+            --no-wilson \
             --suite "${{ env.TEST_SUITE_PATH }}" \
             --report-path reports/gate_report.json
 

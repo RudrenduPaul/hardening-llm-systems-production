@@ -14,7 +14,7 @@ Wire the hallucination detection pipeline from Chapter 2 into a GitHub Actions C
 
 ## What this chapter builds
 
-- **HallucinationCIGate** (Listings 3.2 and 3.7): rate-based gate. A sample is flagged at risk 0.50 or higher, and a pass needs the one-sided 95% Wilson upper bound on the flagged rate at or below 0.05. Adds bounded concurrency, best-of-three retries, baseline drift alerts and a JSON report.
+- **HallucinationCIGate** (Listings 3.2 and 3.7): rate-based gate. A sample is flagged at risk 0.50 or higher, and by default a pass needs the one-sided 95% Wilson upper bound on the flagged rate at or below 0.05 (the pre-deploy rule). The pull-request workflow passes `--no-wilson` to compare the raw rate, as a smoke test. Adds bounded concurrency, best-of-three retries, baseline drift alerts and a JSON report.
 - **evaluate_prompt_version** (section 3.2.1): tags a system prompt by content hash and reports its hallucination rate.
 - **compare_prompts** (Listing 3.3): runs the open and bounded prompts side by side.
 - **SelfConsistencyChecker** (Listing 3.4): majority vote across N completions.

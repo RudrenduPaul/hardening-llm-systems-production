@@ -57,7 +57,7 @@ class TestChapter3Suite(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "fail-closed"):
                 pipe.decompose(
                     "Bereavement discounts apply retroactively.",
-                    ["Policy text."],
+                    ["Bereavement discount policy text."],
                 )
         finally:
             builtins.__import__ = real_import
@@ -324,3 +324,24 @@ class TestChapter3Suite(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_unrelated_passage_is_not_sent_to_nli():
+    """An off-topic passage must not be able to contradict a supported claim."""
+    from ch03_scripts import ClaimDecompositionPipeline
+
+    seen = []
+
+    def nli(premise, hypothesis):
+        seen.append(premise)
+        return "CONTRADICTION" if "Seat" in premise else "ENTAILMENT"
+
+    result = ClaimDecompositionPipeline(nli_fn=nli).decompose(
+        "Bereavement discounts must be requested before travel.",
+        [
+            "Seat selection is free at check-in.",
+            "Bereavement discounts must be requested before travel.",
+        ],
+    )
+    assert result.claims[0].label == "ENTAILMENT"
+    assert len(seen) == 1

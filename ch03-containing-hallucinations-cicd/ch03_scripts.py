@@ -804,6 +804,13 @@ class DecompositionResult:
         return sum(1 for c in self.claims if c.supported)
 
 
+# Words ignored when matching a claim to a passage (includes negations).
+_STOPWORDS = frozenset(
+    "a an the is are be to of and or in on at for with must can cannot may will "
+    "not no before after".split()
+)
+
+
 class ClaimDecompositionPipeline:
     """Decompose an LLM answer into atomic claims and verify each with NLI.
 
@@ -824,8 +831,10 @@ class ClaimDecompositionPipeline:
         nli_model: str = DEFAULT_NLI_MODEL,
         score_claims: bool = True,
         nli_fn: Optional[Callable[[str, str], str]] = None,
+        min_overlap: float = 0.2,
     ) -> None:
         self.model = model
+        self.min_overlap = min_overlap
         self.nli_model = nli_model
         self.score_claims = score_claims
         self.nli_fn = nli_fn
@@ -835,6 +844,17 @@ class ClaimDecompositionPipeline:
     def _default_sentence_split(answer: str) -> list[str]:
         parts = re.split(r"(?<=[.!?])\s+", answer.strip())
         return [p.strip() for p in parts if p.strip()]
+
+    @staticmethod
+    def _overlap(claim: str, passage: str) -> float:
+        """Share of the claim's content words that appear in the passage."""
+
+        def words(text: str) -> set[str]:
+            found = re.findall(r"[a-z0-9]+", text.lower())
+            return {w.rstrip("s") for w in found if w not in _STOPWORDS}
+
+        wanted = words(claim)
+        return len(wanted & words(passage)) / len(wanted) if wanted else 1.0
 
     def openai_extract(self, answer: str) -> list[str]:
         """Opt-in LLM claim extraction: pass as `extraction_fn`."""
@@ -897,6 +917,8 @@ class ClaimDecompositionPipeline:
             best_label = "NEUTRAL"
             best_evidence: Optional[str] = None
             for passage in context:
+                if self._overlap(claim_text, passage) < self.min_overlap:
+                    continue  # unrelated passages can draw a false CONTRADICTION
                 label = self._predict_nli_label(passage, claim_text)
                 if label == "CONTRADICTION":
                     best_label = "CONTRADICTION"
