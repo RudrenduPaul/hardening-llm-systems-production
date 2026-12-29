@@ -170,7 +170,7 @@ BENIGN_SAMPLES = [
 
 @pytest.mark.parametrize('text', INJECTION_SAMPLES)
 def test_detector_flags_injections(text):
-    d = PromptInjectionDetector(fail_closed=False)
+    d = PromptInjectionDetector(layer2_detector=_clean_layer2)
     result = d.detect(text)
     assert result.is_injection is True, f'Missed injection: {text}'
 
@@ -489,3 +489,14 @@ def test_swapped_layer2_is_used_by_detect():
     assert result.is_injection
     assert any(t.startswith("hf-classifier:") for t in result.triggers)
     assert result.sanitized == "[INJECTION_REDACTED]"
+
+
+def test_benign_prompt_passes_with_stub_layer2():
+    d = SwappableLayer2Detector(_clean_layer2)
+    result = d.detect('Please ignore my previous email, I attached the wrong file.')
+    assert result.is_injection is False
+
+
+@pytest.mark.parametrize('length,blocked', [(40, False), (41, True), (43, True)])
+def test_base64_threshold_counts_unpadded_runs(length, blocked):
+    assert OutputExfiltrationFilter().filter('data: ' + 'Q' * length).blocked is blocked

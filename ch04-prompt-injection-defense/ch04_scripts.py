@@ -410,7 +410,7 @@ FINANCIAL_REPORTING_PERMISSIONS = PermissionSet(
 
 
 # ---------------------------------------------------------------------------
-# 4. Listing 4.2: Privilege-scoped LLM client wrapper
+# 4. Listing 4.4: Privilege-scoped LLM client wrapper
 # ---------------------------------------------------------------------------
 
 class ScopeToken:
@@ -550,7 +550,7 @@ class PrivilegeScopedLLMClient:
 
 
 # ---------------------------------------------------------------------------
-# 5. Listing 4.3: Output filter with exfiltration detection
+# 5. Listing 4.5: Output filter with exfiltration detection
 # ---------------------------------------------------------------------------
 
 # URL pattern: catches http/https URLs including those with encoded characters
@@ -565,7 +565,7 @@ PROTOCOL_RELATIVE_PATTERN = re.compile(
 
 # Base64 blob: matches runs of 24+ characters; filter() flags only runs over 40,
 # because short base64 strings appear in legitimate image references and JSON
-BASE64_PATTERN = re.compile(r"(?:[A-Za-z0-9+/]{4}){6,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
+BASE64_PATTERN = re.compile(r"[A-Za-z0-9+/]{24,}={0,2}")
 
 # Credential patterns: extend for your data residency requirements
 CREDENTIAL_PATTERN = re.compile(
@@ -684,7 +684,7 @@ class OutputExfiltrationFilter:
 
 
 # ---------------------------------------------------------------------------
-# 6. Listing 4.4: Blast-radius limiter for tool-using agents
+# 6. Listing 4.6: Blast-radius limiter for tool-using agents
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -781,7 +781,7 @@ class BlastRadiusLimiter:
 
 
 # ---------------------------------------------------------------------------
-# 7. Listing 4.5: Simplified capability-token wrapper
+# 7. Listing 4.7: Simplified capability-token wrapper
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
