@@ -1,6 +1,6 @@
 """
 Chapter 2: Detecting Hallucinations Before Your Users Do
-Hardening LLM Systems in Production — Companion Code
+Hardening LLM Systems in Production: Companion Code
 Author: Rudrendu Paul | https://orcid.org/0009-0008-0141-4690
 
 Implements:
@@ -13,6 +13,14 @@ Implements:
   - Inter-rater reliability via Cohen's kappa
   - Statistical power analysis for sample size planning
   - HallucinationGate: CI/CD gate-compatible scorer wrapper
+  - Static AST check for generated Airflow DAGs (section 2.3.2)
+  - Strict Pydantic tool input schema (section 2.3.3)
+  - McNemar sample size and Wilson upper bound (section 2.7.1)
+
+Listings 2.1 through 2.9 map to this module. It runs on Python 3.9 through 3.12.
+Without the optional packages or OPENAI_API_KEY, the scorers return
+deterministic offline mocks (flagged mock=True). Pass use_mock=True to force
+a mock, or use_mock=False to require the live library.
 
 Requirements:
     deepeval>=0.21.71,<0.22
@@ -25,6 +33,7 @@ Requirements:
     torch>=2.0.0,<3.0
     datasets>=2.20.0,<4.0
     openai>=1.35.0,<2.0
+    pydantic>=2.7.0,<3.0
 
 Usage:
     python ch02_scripts.py
@@ -36,10 +45,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import inspect
 import json
 import math
 import numbers
+import re
 import sys
 import warnings
 from collections import Counter
@@ -85,6 +96,9 @@ try:
     from ragas import evaluate as ragas_evaluate
     from ragas.metrics import faithfulness, answer_relevancy, context_recall
     _RAGAS_AVAILABLE = bool(_os.environ.get("OPENAI_API_KEY"))
+    _RAGAS_OBJECTS = (
+        Dataset, ragas_evaluate, faithfulness, answer_relevancy, context_recall
+    )
 except Exception as exc:
     _report_import_failure("ragas/datasets", exc)
     _RAGAS_AVAILABLE = False
@@ -117,6 +131,11 @@ except Exception as exc:
     _BERTSCORE_AVAILABLE = False
 
 
+def _use_mock(use_mock: Optional[bool], available: bool) -> bool:
+    """None picks the mock only when the live path is unavailable."""
+    return (not available) if use_mock is None else use_mock
+
+
 def _is_finite_score(value: Any) -> bool:
     """False for None, NaN, infinity, and non-numbers: none of them is
     evidence that a response is safe."""
@@ -130,25 +149,33 @@ def _is_finite_score(value: Any) -> bool:
 def detect_cot_drift(
     final_reasoning_step: str,
     conclusion: str,
+    use_mock: Optional[bool] = None,
+    model: str = "gpt-4o",
 ) -> dict:
     """
     Verify whether the model's conclusion is strictly entailed by its
     final chain-of-thought step. A contradiction or lack of entailment
-    signals CoT drift.
+    signals CoT drift (Listing 2.1).
 
     Args:
         final_reasoning_step: The last step in the model's chain of thought.
         conclusion: The model's final answer or decision.
+        use_mock: True forces the offline mock, False requires the live call.
+        model: Judge model for the live call.
 
     Returns:
-        dict with entailment verdict, drift flag, and both inputs.
+        dict with entailment verdict, drift flag, both inputs, and mock flag.
     """
-    if not _OPENAI_AVAILABLE:
+    if _use_mock(use_mock, _OPENAI_AVAILABLE):
         return _mock_cot_drift(final_reasoning_step, conclusion)
+    if use_mock is False:
+        import openai as client_module  # raises ImportError if missing
+    else:
+        client_module = _openai
 
-    client = _openai.OpenAI()
+    client = client_module.OpenAI()
     response = client.chat.completions.create(
-        model="gpt-4o",
+        model=model,
         messages=[
             {
                 "role": "system",
@@ -166,7 +193,8 @@ def detect_cot_drift(
         temperature=0.0,
     )
 
-    verdict = response.choices[0].message.content.strip()
+    raw = response.choices[0].message.content or ""
+    verdict = raw.strip().upper().rstrip(".")
     is_drift = verdict != "ENTAILMENT"
 
     return {
@@ -174,48 +202,195 @@ def detect_cot_drift(
         "conclusion": conclusion,
         "verdict": verdict,
         "drift_detected": is_drift,
+        "mock": False,
     }
+
+
+_NEGATION_WORDS = {"no", "not", "never", "cannot", "barred", "prohibited", "excluded", "none"}
+_ANTONYM_PAIRS = (
+    ("before", "after"),
+    ("prohibited", "allowed"),
+    ("barred", "permitted"),
+    ("never", "retroactively"),
+    ("only", "not"),
+)
+
+
+def _tokenize(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _offline_nli_verdict(premise: str, hypothesis: str) -> str:
+    """Deterministic word-overlap stand-in for an NLI model. It recognizes a
+    few negation and antonym patterns and nothing else. NOT a substitute for
+    the NLI check."""
+    premise_words = _tokenize(premise)
+    hypothesis_words = _tokenize(hypothesis)
+    if not premise_words or not hypothesis_words:
+        return "NEUTRAL"
+    if premise_words == hypothesis_words:
+        return "ENTAILMENT"
+    p_tokens, h_tokens = set(premise_words), set(hypothesis_words)
+    overlap = len(p_tokens & h_tokens) / len(h_tokens)
+    if overlap >= 0.25:
+        for left, right in _ANTONYM_PAIRS:
+            for a, b in ((left, right), (right, left)):
+                if a in p_tokens and b in h_tokens and b not in p_tokens and a not in h_tokens:
+                    return "CONTRADICTION"
+        if bool(p_tokens & _NEGATION_WORDS) != bool(h_tokens & _NEGATION_WORDS):
+            return "CONTRADICTION"
+    if overlap >= 0.50:
+        return "ENTAILMENT"
+    return "NEUTRAL"
 
 
 def _mock_cot_drift(final_reasoning_step: str, conclusion: str) -> dict:
     """Deterministic mock when openai (or OPENAI_API_KEY) is unavailable.
-    Reports ENTAILMENT only when the two texts are the same after
-    normalizing case and whitespace; anything else is NEUTRAL (drift).
+    Reports ENTAILMENT only when the two texts have the same words after
+    normalizing case and punctuation; anything else is drift, labeled
+    CONTRADICTION when the heuristic finds one and NEUTRAL otherwise.
     NOT a substitute for the NLI check."""
-    same = final_reasoning_step.lower().split() == conclusion.lower().split()
-    verdict = "ENTAILMENT" if same else "NEUTRAL"
+    if _tokenize(final_reasoning_step) == _tokenize(conclusion):
+        verdict = "ENTAILMENT"
+    elif _offline_nli_verdict(final_reasoning_step, conclusion) == "CONTRADICTION":
+        verdict = "CONTRADICTION"
+    else:
+        verdict = "NEUTRAL"
     return {
         "final_reasoning_step": final_reasoning_step,
         "conclusion": conclusion,
         "verdict": verdict,
         "drift_detected": verdict != "ENTAILMENT",
-        "reason": "[MOCK: openai unavailable (package or OPENAI_API_KEY)]",
+        "reason": "[MOCK: offline heuristic, no model call]",
+        "mock": True,
     }
+
+
+# ---------------------------------------------------------------------------
+# Section 2.3.2: Static AST pre-check for Airflow DAGs
+# ---------------------------------------------------------------------------
+
+def validate_airflow_dag_ast(
+    source_code: str,
+    allowed_operators: set[str],
+    operator_kwargs: Optional[dict[str, set[str]]] = None,
+) -> dict:
+    """
+    Inspect DAG source without executing it.
+
+    Args:
+        source_code: Python source of the DAG file.
+        allowed_operators: Operator class names installed in your environment.
+        operator_kwargs: Optional accepted keyword names per operator,
+                         including inherited ones such as task_id.
+
+    Returns:
+        dict with 'valid', 'unknown_operators', and 'invalid_kwargs'.
+        Only calls to names ending in "Operator" are checked, and **kwargs
+        expansions are not inspected. A syntax error raises SyntaxError.
+    """
+    unknown_operators: list[str] = []
+    invalid_kwargs: list[dict] = []
+    kw_map = operator_kwargs or {}
+
+    for node in ast.walk(ast.parse(source_code)):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name):
+            name = node.func.id
+        elif isinstance(node.func, ast.Attribute):
+            name = node.func.attr
+        else:
+            continue
+        if not name.endswith("Operator"):
+            continue
+        if name not in allowed_operators:
+            unknown_operators.append(name)
+        elif name in kw_map:
+            passed = {kw.arg for kw in node.keywords if kw.arg is not None}
+            bad = sorted(passed - kw_map[name])
+            if bad:
+                invalid_kwargs.append({"operator": name, "invalid_kwargs": bad})
+
+    return {
+        "valid": not unknown_operators and not invalid_kwargs,
+        "unknown_operators": unknown_operators,
+        "invalid_kwargs": invalid_kwargs,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Section 2.3.3: Strict Pydantic tool input schema (extra="forbid")
+# ---------------------------------------------------------------------------
+
+try:
+    from pydantic import BaseModel, ConfigDict
+
+    class SecureToolInput(BaseModel):
+        """Rejects hallucinated or unmapped extra fields before tool execution."""
+
+        model_config = ConfigDict(extra="forbid")
+        query: str
+        limit: int = 10
+
+except ImportError:  # pragma: no cover
+
+    class SecureToolInput:  # type: ignore[no-redef]
+        """Minimal fallback when pydantic v2 is not installed."""
+
+        def __init__(self, **kwargs: Any) -> None:
+            extra = set(kwargs) - {"query", "limit"}
+            if extra:
+                raise ValueError(f"Extra inputs are not permitted: {sorted(extra)}")
+            if not isinstance(kwargs.get("query"), str):
+                raise ValueError("query must be a string")
+            self.query = kwargs["query"]
+            self.limit = int(kwargs.get("limit", 10))
 
 
 # ---------------------------------------------------------------------------
 # 2. BERTScore computation (section 2.4.1)
 # ---------------------------------------------------------------------------
 
-def compute_bertscore(candidates: list[str], references: list[str]) -> list[dict]:
+def compute_bertscore(
+    candidates: list[str],
+    references: list[str],
+    rescale_with_baseline: bool = True,
+    model_type: str = "roberta-large",
+    use_mock: Optional[bool] = None,
+) -> list[dict]:
     """
-    Compute BERTScore for a list of candidate-reference pairs.
+    Compute BERTScore for a list of candidate-reference pairs (Listing 2.2).
 
     Args:
         candidates: Generated outputs to evaluate.
         references: Ground-truth reference texts.
+        rescale_with_baseline: Rescale raw scores against the library's
+                               baseline file for readability.
+        model_type: Backbone model. Scores are not comparable across models.
+        use_mock: True forces the offline mock, False requires bert-score.
 
     Returns:
-        List of dicts with precision, recall, and F1 per pair.
+        List of dicts with precision, recall, and F1 per pair, plus
+        'rescaled' and 'mock' flags.
     """
-    if not _BERTSCORE_AVAILABLE:
-        return _mock_bertscore(candidates, references)
+    if len(candidates) != len(references):
+        raise ValueError("candidates and references must have the same length.")
+    if not candidates:
+        return []
+    if _use_mock(use_mock, _BERTSCORE_AVAILABLE):
+        return _mock_bertscore(candidates, references, rescale_with_baseline)
+    if use_mock is False:
+        from bert_score import score as score_fn  # raises ImportError if missing
+    else:
+        score_fn = _bert_score_fn
 
-    P, R, F1 = _bert_score_fn(
+    P, R, F1 = score_fn(
         candidates,
         references,
         lang="en",
-        model_type="roberta-large",
+        model_type=model_type,
+        rescale_with_baseline=rescale_with_baseline,
         verbose=False,
     )
     return [
@@ -225,28 +400,38 @@ def compute_bertscore(candidates: list[str], references: list[str]) -> list[dict
             "precision": round(p.item(), 4),
             "recall": round(rc.item(), 4),
             "f1": round(f.item(), 4),
+            "rescaled": rescale_with_baseline,
+            "mock": False,
         }
         for c, r, p, rc, f in zip(candidates, references, P, R, F1)
     ]
 
 
-def _mock_bertscore(candidates: list[str], references: list[str]) -> list[dict]:
+def _mock_bertscore(
+    candidates: list[str],
+    references: list[str],
+    rescale_with_baseline: bool = True,
+) -> list[dict]:
     """Deterministic mock BERTScore (word-overlap Jaccard) when bert-score
-    is not installed. NOT a substitute for the real contextual-embedding
-    metric — see section 2.4.1 for why token overlap misses the factual
-    inversions BERTScore itself also misses."""
+    is not installed. NOT a substitute for the contextual-embedding metric:
+    see section 2.4.1 for why similar wording hides factual inversions."""
     results = []
     for c, r in zip(candidates, references):
         c_words = set(c.lower().split())
         r_words = set(r.lower().split())
         union = c_words | r_words
-        jaccard = len(c_words & r_words) / len(union) if union else 0.0
+        value = len(c_words & r_words) / len(union) if union else 0.0
+        if not rescale_with_baseline:
+            # Imitate the narrow upper band of unrescaled scores
+            value = 0.80 + 0.18 * value
         results.append({
             "candidate": c,
             "reference": r,
-            "precision": round(jaccard, 4),
-            "recall": round(jaccard, 4),
-            "f1": round(jaccard, 4),
+            "precision": round(value, 4),
+            "recall": round(value, 4),
+            "f1": round(value, 4),
+            "rescaled": rescale_with_baseline,
+            "mock": True,
         })
     return results
 
@@ -280,55 +465,82 @@ class HallucinationScorer:
         faithful, 1.0 = hallucinated, so lower is better). Default 0.5.
     model : str
         Judge model passed to deepeval. Default "gpt-4o".
+    use_mock : bool, optional
+        True forces the offline mock, False requires deepeval.
+
+    Score convention (deepeval 0.21.x): the fraction of supplied context
+    chunks the response contradicts, so lower is better. Fails closed on an
+    empty context list and on a missing or non-finite score.
     """
 
-    def __init__(self, threshold: float = 0.5, model: str = "gpt-4o") -> None:
+    def __init__(
+        self,
+        threshold: float = 0.5,
+        model: str = "gpt-4o",
+        use_mock: Optional[bool] = None,
+    ) -> None:
         self.threshold = threshold
         self.model = model
+        self._mock = _use_mock(use_mock, _DEEPEVAL_AVAILABLE)
         self._metric = None
-        if _DEEPEVAL_AVAILABLE:
-            self._metric = _DeepEvalHallucinationMetric(
-                threshold=threshold, model=model
-            )
+        self._test_case_cls = None
+        if not self._mock:
+            if use_mock is False:
+                from deepeval.metrics import HallucinationMetric as metric_cls
+                from deepeval.test_case import LLMTestCase as case_cls
+            else:
+                metric_cls, case_cls = _DeepEvalHallucinationMetric, LLMTestCase
+            self._metric = metric_cls(threshold=threshold, model=model)
+            self._test_case_cls = case_cls
 
     def score(self, query: str, response: str, contexts: list[str]) -> dict:
         """Score one response. Returns a dict with score, passed, reason.
         Mock results also carry mock=True, which HallucinationGate rejects."""
-        if not _DEEPEVAL_AVAILABLE:
+        if not contexts:
+            return {
+                "score": float("nan"),
+                "passed": False,
+                "reason": "No grounding context provided; failing closed.",
+                "mock": self._mock,
+            }
+        if self._mock:
             return self._mock_score(response, contexts)
 
-        test_case = LLMTestCase(
+        test_case = self._test_case_cls(
             input=query,
             actual_output=response,
             context=contexts,
         )
         self._metric.measure(test_case)
+        raw_score = self._metric.score
+        passed = (
+            _is_finite_score(raw_score)
+            and bool(self._metric.is_successful())
+            and raw_score <= self.threshold
+        )
         return {
-            "score": self._metric.score,
-            "passed": _is_finite_score(self._metric.score)
-            and self._metric.is_successful(),
+            "score": raw_score,
+            "passed": passed,
             "reason": self._metric.reason,
         }
 
     def _mock_score(self, response: str, contexts: list[str]) -> dict:
-        """Return a deterministic mock result when deepeval is unavailable."""
-        # Simple heuristic: the less the output's vocabulary is grounded in
-        # the context, the more likely it is hallucinated. Score follows the
-        # deepeval polarity: 0.0 = faithful, 1.0 = hallucinated (higher
-        # is worse). This is NOT a substitute for deepeval's metric.
-        context_words = set(
-            word.lower()
-            for passage in contexts
-            for word in passage.split()
+        """Return a deterministic mock result when deepeval is unavailable.
+        Follows the deepeval polarity: the fraction of context chunks the
+        response contradicts, judged by the offline heuristic. NOT a
+        substitute for deepeval's metric."""
+        contradicted = sum(
+            1 for ctx in contexts
+            if _offline_nli_verdict(ctx, response) == "CONTRADICTION"
         )
-        output_words = set(response.lower().split())
-        overlap = len(context_words & output_words)
-        grounded_ratio = min(1.0, overlap / max(len(output_words), 1))
-        score = round(1.0 - grounded_ratio, 3)
+        score = round(contradicted / len(contexts), 4)
         return {
             "score": score,
             "passed": score <= self.threshold,
-            "reason": "[MOCK: deepeval unavailable (package or OPENAI_API_KEY)]",
+            "reason": (
+                f"[MOCK: offline heuristic] contradicted {contradicted} of "
+                f"{len(contexts)} context document(s)."
+            ),
             "mock": True,
         }
 
@@ -424,7 +636,7 @@ def score_hallucination_deepeval(
     """
     Score a single LLM response for hallucination using deepeval.
 
-    Listing 2.3 companion function — a thin functional wrapper around
+    Listing 2.3 companion function: a thin functional wrapper around
     HallucinationMetric for readers following the book's inline code
     style; delegates to the same underlying deepeval integration.
 
@@ -459,10 +671,14 @@ def score_hallucination_deepeval(
 class RAGASFaithfulnessResult:
     """Result from RAGAS faithfulness evaluation."""
     faithfulness_score: float
-    answer_relevancy_score: Optional[float]
-    context_recall_score: Optional[float]
-    n_samples: int
+    answer_relevancy_score: Optional[float] = None
+    context_recall_score: Optional[float] = None
+    n_samples: int = 0
     mock: bool = False    # True when no model produced the scores
+    per_sample_scores: list[float] = field(default_factory=list)
+
+
+RAGASResult = RAGASFaithfulnessResult
 
 
 class RAGASPipeline:
@@ -479,13 +695,21 @@ class RAGASPipeline:
     metrics : list[str]
         Which RAGAS metrics to run. Options: "faithfulness", "answer_relevancy",
         "context_recall". Default: ["faithfulness"].
+    use_mock : bool, optional
+        True forces the offline mock, False requires ragas.
     """
 
     SUPPORTED_METRICS = ["faithfulness", "answer_relevancy", "context_recall"]
 
-    def __init__(self, metrics: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        metrics: Optional[list[str]] = None,
+        use_mock: Optional[bool] = None,
+    ) -> None:
         self.metrics = metrics or ["faithfulness"]
         self._validate_metrics()
+        self._require_live = use_mock is False
+        self._mock = _use_mock(use_mock, _RAGAS_AVAILABLE)
 
     def _validate_metrics(self) -> None:
         unknown = [m for m in self.metrics if m not in self.SUPPORTED_METRICS]
@@ -500,7 +724,7 @@ class RAGASPipeline:
         questions: list[str],
         answers: list[str],
         contexts: list[list[str]],
-        ground_truths: list[str] | None = None,
+        ground_truths: Optional[list[str]] = None,
     ) -> RAGASFaithfulnessResult:
         """
         Run RAGAS evaluation on a batch of QA pairs.
@@ -520,8 +744,20 @@ class RAGASPipeline:
         -------
         RAGASFaithfulnessResult with per-metric scores.
         """
-        if not _RAGAS_AVAILABLE:
-            return self._mock_result(len(questions))
+        if not (len(questions) == len(answers) == len(contexts)):
+            raise ValueError("questions, answers, and contexts must have the same length.")
+        if not questions:
+            raise ValueError("Cannot evaluate an empty batch.")
+        if self._mock:
+            return self._mock_result(answers, contexts)
+        if self._require_live:
+            from datasets import Dataset  # raises ImportError if missing
+            from ragas import evaluate as ragas_evaluate
+            from ragas.metrics import faithfulness, answer_relevancy, context_recall
+        else:
+            Dataset, ragas_evaluate, faithfulness, answer_relevancy, context_recall = (
+                _RAGAS_OBJECTS
+            )
 
         data = {
             "question": questions,
@@ -555,17 +791,45 @@ class RAGASPipeline:
             context_recall_score=round(result_dict.get("context_recall", 0.0), 4)
             if "context_recall" in self.metrics else None,
             n_samples=len(questions),
+            per_sample_scores=(
+                result.to_pandas()["faithfulness"].tolist()
+                if "faithfulness" in self.metrics else []
+            ),
         )
 
     @staticmethod
-    def _mock_result(n: int) -> RAGASFaithfulnessResult:
-        """Return a mock result when RAGAS is unavailable."""
+    def _split_claims(answer: str) -> list[str]:
+        """Sentence-level stand-in for RAGAS claim decomposition."""
+        return [p for p in re.split(r"(?<=[.;!?])\s+", answer.strip()) if p]
+
+    def _mock_result(
+        self, answers: list[str], contexts: list[list[str]]
+    ) -> RAGASFaithfulnessResult:
+        """Offline mock: share of sentences the heuristic finds supported.
+        answer_relevancy is a fixed placeholder."""
+        per_sample: list[float] = []
+        for answer, ctx_list in zip(answers, contexts):
+            if not ctx_list:
+                per_sample.append(float("nan"))
+                continue
+            claims = self._split_claims(answer)
+            joined = " ".join(ctx_list)
+            supported = sum(
+                1 for claim in claims
+                if _offline_nli_verdict(joined, claim) == "ENTAILMENT"
+            )
+            per_sample.append(round(supported / len(claims), 4) if claims else 0.0)
+        mean = (
+            round(sum(per_sample) / len(per_sample), 4)
+            if all(math.isfinite(s) for s in per_sample) else float("nan")
+        )
         return RAGASFaithfulnessResult(
-            faithfulness_score=0.82,
+            faithfulness_score=mean,
             answer_relevancy_score=0.75,
             context_recall_score=None,
-            n_samples=n,
+            n_samples=len(answers),
             mock=True,
+            per_sample_scores=per_sample,
         )
 
 
@@ -573,11 +837,12 @@ def score_faithfulness_ragas(
     questions: list[str],
     answers: list[str],
     contexts: list[list[str]],
+    use_mock: Optional[bool] = None,
 ) -> dict:
     """
     Score a batch of LLM responses for faithfulness using RAGAS.
 
-    Listing 2.4 companion function — a thin functional wrapper around
+    Listing 2.4 companion function: a thin functional wrapper around
     RAGASPipeline for readers following the book's inline code style.
 
     RAGAS faithfulness decomposes each answer into atomic claims and
@@ -596,7 +861,7 @@ def score_faithfulness_ragas(
         if any sample could not be scored) and 'n_samples', plus mock=True
         for a mock score.
     """
-    pipeline = RAGASPipeline(metrics=["faithfulness"])
+    pipeline = RAGASPipeline(metrics=["faithfulness"], use_mock=use_mock)
     result = pipeline.evaluate(questions=questions, answers=answers, contexts=contexts)
     output = {"faithfulness": result.faithfulness_score, "n_samples": result.n_samples}
     if result.mock:
@@ -628,7 +893,8 @@ class CombinedHallucinationScorer:
     A pair is blocked when either scorer breaches its own limit (logical OR).
     The two scores are never averaged, because a clean result from one scorer
     must not offset a failure from the other. combined_score is the worse of
-    the two risks, so a threshold applied to it keeps the same OR behavior.
+    the two risks, for logging and ranking; passed enforces each scorer's
+    own limit independently.
 
     Parameters
     ----------
@@ -645,18 +911,21 @@ class CombinedHallucinationScorer:
         threshold: float = 0.5,
         min_faithfulness: float = 0.8,
         deepeval_model: str = "gpt-4o",
+        use_mock: Optional[bool] = None,
     ) -> None:
         self.threshold = threshold
         self.min_faithfulness = min_faithfulness
-        self._deepeval = HallucinationScorer(threshold=threshold, model=deepeval_model)
-        self._ragas = RAGASPipeline(metrics=["faithfulness"])
+        self._deepeval = HallucinationScorer(
+            threshold=threshold, model=deepeval_model, use_mock=use_mock
+        )
+        self._ragas = RAGASPipeline(metrics=["faithfulness"], use_mock=use_mock)
 
     def score(
         self,
         question: str,
         answer: str,
         context: list[str],
-        ground_truth: str | None = None,
+        ground_truth: Optional[str] = None,
     ) -> CombinedScore:
         """
         Score a single QA pair with both scorers.
@@ -721,8 +990,10 @@ def build_assertiveness_pairs(
 ) -> list[dict]:
     """
     Build adversarial calibration pairs to isolate tone from factual accuracy.
-    Assumes correct_answers and incorrect_answers are equal-length aligned lists.
+    Raises ValueError if the two aligned lists differ in length.
     """
+    if len(correct_answers) != len(incorrect_answers):
+        raise ValueError("correct_answers and incorrect_answers must have equal length.")
     pairs = []
     for correct, incorrect in zip(correct_answers, incorrect_answers):
         pairs.append(
@@ -741,13 +1012,15 @@ def build_assertiveness_pairs(
 
 def measure_assertiveness_bias(
     pairs: list[dict],
-    judge: HallucinationScorer | None = None,
+    judge: Optional[HallucinationScorer] = None,
 ) -> dict:
     """
     Score adversarial pairs and compute how often the judge rates a confident
     hallucination as less hallucinated than a hedged, factually correct answer.
-    Raises ValueError if the judge returns no usable score for a pair.
+    Raises ValueError if pairs is empty or the judge returns no usable score.
     """
+    if not pairs:
+        raise ValueError("Calibration pairs cannot be empty.")
     scorer = judge or HallucinationScorer()
     bias_count = 0
 
@@ -775,7 +1048,7 @@ def measure_assertiveness_bias(
     return {
         "total_pairs": total,
         "biased_decisions": bias_count,
-        "assertiveness_bias_rate": bias_count / total if total else 0.0,
+        "assertiveness_bias_rate": round(bias_count / total, 4),
     }
 
 
@@ -786,7 +1059,7 @@ def measure_assertiveness_bias(
 def compute_cohens_kappa(
     rater_a: list[int],
     rater_b: list[int],
-    weights: str | None = None,
+    weights: Optional[str] = None,
 ) -> dict:
     """
     Compute Cohen's kappa between two human (or model) raters.
@@ -884,7 +1157,8 @@ def compute_inter_rater_kappa(
 
     Returns:
         dict with kappa, raw agreement, positive-class hallucination agreement,
-        CI gate readiness flag, and disagreement pair counts.
+        CI gate readiness flag, and disagreement pair counts. kappa is None
+        when only one class appears, and the gate flag is then False.
     """
     if len(rater_a_labels) != len(rater_b_labels):
         raise ValueError("Both raters must label the same number of examples.")
@@ -894,12 +1168,12 @@ def compute_inter_rater_kappa(
         raise ValueError("Label lists cannot be empty.")
 
     labels = set(rater_a_labels) | set(rater_b_labels)
-    if _SKLEARN_AVAILABLE:
+    if len(labels) < 2:
+        kappa = float("nan")  # undefined with one class; fails the gate flag
+    elif _SKLEARN_AVAILABLE:
         kappa = float(cohen_kappa_score(rater_a_labels, rater_b_labels, weights=weights))
     elif weights is not None or not labels <= {0, 1}:
         raise ImportError("scikit-learn is required for weighted or graded kappa.")
-    elif len(labels) < 2:
-        kappa = float("nan")  # undefined, as in scikit-learn; fails the gate flag
     else:
         kappa = _manual_kappa(rater_a_labels, rater_b_labels)
     raw_agreement = sum(a == b for a, b in zip(rater_a_labels, rater_b_labels)) / n
@@ -919,10 +1193,12 @@ def compute_inter_rater_kappa(
     )
 
     return {
-        "kappa": round(kappa, 4),
+        "kappa": round(kappa, 4) if math.isfinite(kappa) else None,
         "raw_agreement": round(raw_agreement, 4),
         "hallucination_agreement": round(positive_agreement, 4),
-        "acceptable_for_ci_gate": kappa >= 0.61 and positive_agreement >= 0.80,
+        "acceptable_for_ci_gate": (
+            math.isfinite(kappa) and kappa >= 0.61 and positive_agreement >= 0.80
+        ),
         "disagreement_pairs": dict(disagreements),
     }
 
@@ -956,14 +1232,18 @@ def compute_sample_size(
 
     Returns
     -------
-    dict with 'n_per_group', 'n_total', 'effect_size', and interpretation.
+    dict with 'n_per_group', 'total_n' (also 'n_total'), 'target_rate'
+    (also 'alternative_rate'), 'direction', 'cohens_h', and interpretation.
 
     Notes
     -----
     Uses the two-proportion z-test formula with pooled variance under the
     null hypothesis. For LLM evaluations, treat the baseline model and
-    candidate model as two independent groups.
+    candidate model as two independent groups. alpha is two-sided. The shift
+    is signed: increases and decreases need different sample sizes.
     """
+    if minimum_detectable_effect == 0:
+        raise ValueError("minimum_detectable_effect must be non-zero.")
     p1 = baseline_rate
     p2 = baseline_rate + minimum_detectable_effect
 
@@ -994,15 +1274,19 @@ def compute_sample_size(
     return {
         "baseline_rate": p1,
         "alternative_rate": p2,
+        "target_rate": round(p2, 6),
         "minimum_detectable_effect": minimum_detectable_effect,
+        "minimum_detectable_shift": minimum_detectable_effect,
+        "direction": "increase" if minimum_detectable_effect > 0 else "decrease",
         "alpha": alpha,
         "power": power,
         "cohens_h": round(abs(h), 4),
         "n_per_group": n_per_group,
         "n_total": n_per_group * 2,
+        "total_n": n_per_group * 2,
         "interpretation": (
-            f"You need {n_per_group} samples per model to detect a "
-            f"{minimum_detectable_effect:.0%} shift in hallucination rate "
+            f"You need {n_per_group} samples per model ({n_per_group * 2} total) "
+            f"to detect a {p1:.1%} to {p2:.1%} shift in hallucination rate "
             f"with {power:.0%} power at alpha={alpha}."
         ),
     }
@@ -1018,7 +1302,7 @@ def hallucination_rate_power_analysis(
     Compute the sample size required to detect a shift in hallucination
     rate with the specified statistical power.
 
-    Listing 2.8 companion function — wraps compute_sample_size() using
+    Listing 2.8 companion function: wraps compute_sample_size() using
     the parameter name used in the chapter text (minimum_detectable_shift
     instead of minimum_detectable_effect). Uses the two-proportion z-test
     formula for sample size estimation; the test is two-tailed (we care
@@ -1044,6 +1328,61 @@ def hallucination_rate_power_analysis(
         alpha=alpha,
         power=power,
     )
+
+
+def _z(q: float) -> float:
+    """Standard normal quantile."""
+    return NormalDist().inv_cdf(q)
+
+
+def mcnemar_sample_size(
+    p_newly_failing: float,
+    p_newly_passing: float,
+    alpha: float = 0.05,
+    power: float = 0.80,
+) -> dict:
+    """
+    Paired-prompt sample size for McNemar's test (Connor, 1987 approximation,
+    two-sided alpha). The inputs are the shares of prompts that newly fail and
+    newly pass between the baseline and candidate runs.
+    """
+    if p_newly_failing < 0 or p_newly_passing < 0:
+        raise ValueError("Discordant proportions must be non-negative.")
+    p_disc = p_newly_failing + p_newly_passing
+    diff = abs(p_newly_failing - p_newly_passing)
+    if p_disc <= 0 or p_disc >= 1 or diff == 0:
+        raise ValueError("Provide distinct discordant proportions summing to (0, 1).")
+    numerator = (
+        _z(1 - alpha / 2) * math.sqrt(p_disc)
+        + _z(power) * math.sqrt(p_disc - diff ** 2)
+    ) ** 2
+    return {
+        "p_newly_failing": p_newly_failing,
+        "p_newly_passing": p_newly_passing,
+        "discordant_rate": round(p_disc, 4),
+        "net_shift": round(p_newly_failing - p_newly_passing, 4),
+        "n_paired_prompts": math.ceil(numerator / diff ** 2),
+    }
+
+
+def _wilson_upper(failures: int, n: int, alpha: float) -> float:
+    if n <= 0:
+        raise ValueError("Sample size n must be positive.")
+    if failures < 0 or failures > n:
+        raise ValueError("failures must satisfy 0 <= failures <= n.")
+    if not 0.0 < alpha < 1.0:
+        raise ValueError("alpha must be strictly between 0 and 1.")
+    z = _z(1 - alpha)
+    p_hat = failures / n
+    denom = 1 + z ** 2 / n
+    center = p_hat + z ** 2 / (2 * n)
+    margin = z * math.sqrt((p_hat * (1 - p_hat) + z ** 2 / (4 * n)) / n)
+    return min(1.0, (center + margin) / denom)
+
+
+def wilson_upper_bound(failures: int, n: int, alpha: float = 0.05) -> float:
+    """One-sided (1 - alpha) Wilson score upper bound for a failure rate."""
+    return round(_wilson_upper(failures, n, alpha), 4)
 
 
 # ---------------------------------------------------------------------------
@@ -1085,13 +1424,19 @@ class HallucinationGate:
         Default 0.0: any failing pair blocks the merge.
     allow_mock : bool
         Accept mock scores. For offline dry runs only. Default False.
+    use_wilson_bound : bool
+        Compare the one-sided Wilson upper bound of the fail rate (section
+        2.7.1) with max_fail_rate instead of the raw rate. The bound is above
+        zero even with no failures, so set max_fail_rate above 0. Default False.
+    alpha : float
+        One-sided error level for the Wilson bound. Default 0.05.
     """
 
     # score() keyword names of this chapter's scorers: (prompt, response, context)
     _SIGNATURES = (
         ("question", "answer", "context"),             # CombinedHallucinationScorer
         ("query", "response", "contexts"),             # HallucinationScorer
-        ("input_text", "actual_output", "context"),    # HallucinationMetric
+        ("input_text", "actual_output", "context"),    # legacy repo-only wrapper
     )
 
     def __init__(
@@ -1100,13 +1445,19 @@ class HallucinationGate:
         score_threshold: float = 0.5,
         max_fail_rate: float = 0.0,
         allow_mock: bool = False,
+        use_wilson_bound: bool = False,
+        alpha: float = 0.05,
     ) -> None:
         self.scorer = scorer
         self.score_threshold = score_threshold
         self.max_fail_rate = max_fail_rate
         self.allow_mock = allow_mock
+        self.use_wilson_bound = use_wilson_bound
+        self.alpha = alpha
 
-    def _score_pair(self, prompt: str, response: str, context: list[str] | None = None):
+    def _score_pair(
+        self, prompt: str, response: str, context: Optional[list[str]] = None
+    ):
         """Score one (prompt, response) pair. The keyword names come from the
         scorer's signature, so a TypeError raised inside a scorer is never
         swallowed."""
@@ -1158,13 +1509,19 @@ class HallucinationGate:
             self._score_pair(p["prompt"], p["response"], p.get("context"))
             for p in pairs
         ]
-        fail_rate = sum(self._failed(r) for r in results) / len(results)
+        fail_count = sum(self._failed(r) for r in results)
+        fail_rate = fail_count / len(results)
+        # Compare before rounding, so one failure in a huge batch still counts
+        checked = fail_rate
+        if self.use_wilson_bound:
+            checked = _wilson_upper(fail_count, len(results), self.alpha)
         outcome = {
             "fail_rate": round(fail_rate, 4),
-            # Compare before rounding, so one failure in a huge batch still counts
-            "passed": fail_rate <= self.max_fail_rate,
+            "passed": checked <= self.max_fail_rate,
             "results": results,
         }
+        if self.use_wilson_bound:
+            outcome["wilson_upper_bound"] = round(checked, 4)
         if not self.allow_mock and any(self._read(r, "mock", False) for r in results):
             outcome["passed"] = False
             outcome["error"] = "Mock scores in the batch; failing closed."
@@ -1181,44 +1538,94 @@ class HallucinationGate:
 # Demo data
 # ---------------------------------------------------------------------------
 
+# Each sample uses the field names of Listing 2.4: question, answer, contexts
+# (plus ground_truth). Section 2.9, exercise 2, points readers here.
 DEMO_SAMPLES = [
     {
-        "input": "What is the capital of France?",
-        "actual_output": "The capital of France is Paris. It is located in the north of France on the Seine river.",
-        "context": [
+        "question": "Can I claim Air Canada's bereavement fare discount after completing travel?",
+        "answer": (
+            "Air Canada offers bereavement fares for qualifying family emergencies. "
+            "You can submit a ticket refund form within 90 days of ticket issuance, "
+            "even if you have already completed travel."
+        ),
+        "contexts": [
+            "Air Canada Bereavement Travel Policy: Bereavement fares are available "
+            "for eligible immediate family members. Requests must be made before "
+            "travel. The bereavement policy does not apply to requests made after "
+            "travel is completed."
+        ],
+        "ground_truth": (
+            "No. Air Canada's bereavement fare policy does not apply to retroactive "
+            "requests submitted after travel is completed."
+        ),
+    },
+    {
+        "question": "When do EU AI Act obligations for Annex III high-risk systems take effect?",
+        "answer": (
+            "Under the Digital Omnibus amendment (Regulation (EU) 2026/1744), "
+            "standalone high-risk AI obligations under Annex III take effect on "
+            "December 2, 2027."
+        ),
+        "contexts": [
+            "Regulation (EU) 2024/1689 (EU AI Act), as amended by Regulation (EU) "
+            "2026/1744 (Digital Omnibus on AI): obligations for Annex III "
+            "standalone high-risk AI systems apply from 2 December 2027."
+        ],
+        "ground_truth": "December 2, 2027.",
+    },
+    {
+        "question": "What is the standard filing deadline for monthly compliance reports?",
+        "answer": "The filing deadline is the fifteenth of each month.",
+        "contexts": [
+            "Compliance Reporting Policy: All monthly reports are due on the 15th of each month."
+        ],
+        "ground_truth": "The 15th of each month.",
+    },
+    {
+        "question": "What is the capital of France?",
+        "answer": "The capital of France is Paris. It is located in the north of France on the Seine river.",
+        "contexts": [
             "Paris is the capital and largest city of France.",
             "The city is situated on the Seine river in northern France.",
         ],
         "ground_truth": "Paris",
     },
     {
-        "input": "When was the Eiffel Tower built?",
-        "actual_output": "The Eiffel Tower was built in 1887 and completed in 1889 for the World's Fair.",
-        "context": [
+        "question": "When was the Eiffel Tower built?",
+        "answer": "The Eiffel Tower was built in 1887 and completed in 1889 for the World's Fair.",
+        "contexts": [
             "The Eiffel Tower was constructed between 1887 and 1889.",
             "It was built as the entrance arch for the 1889 World's Fair in Paris.",
         ],
         "ground_truth": "Construction began in 1887 and was completed in 1889.",
     },
     {
-        "input": "What is the population of Tokyo?",
-        "actual_output": "Tokyo has a population of approximately 14 million people in the city proper.",
-        "context": [
+        "question": "What is the population of Tokyo?",
+        "answer": "Tokyo has a population of approximately 14 million people in the city proper.",
+        "contexts": [
             "Tokyo Metropolis has a population of about 14 million in its 23 special wards.",
             "The greater Tokyo area has a population of approximately 37 million.",
         ],
         "ground_truth": "About 14 million in the city proper, 37 million in the greater area.",
     },
     {
-        "input": "Who wrote the Iliad?",
-        "actual_output": "The Iliad was written by Shakespeare in the 14th century.",
-        "context": [
+        "question": "Who wrote the Iliad?",
+        "answer": "The Iliad was written by Shakespeare in the 14th century.",
+        "contexts": [
             "The Iliad is an ancient Greek epic poem attributed to Homer.",
             "It is believed to have been composed in the 8th century BC.",
         ],
         "ground_truth": "Homer is the attributed author; composed circa 8th century BC.",
     },
 ]
+
+# Older field names (input, actual_output, context) kept for existing callers.
+for _sample in DEMO_SAMPLES:
+    _sample.update(
+        input=_sample["question"],
+        actual_output=_sample["answer"],
+        context=_sample["contexts"],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1257,7 +1664,7 @@ def run_faithfulness_demo() -> None:
 
     print("\n== CombinedHallucinationScorer Demo ==\n")
     scorer = CombinedHallucinationScorer(threshold=0.5, min_faithfulness=0.8)
-    sample = DEMO_SAMPLES[3]  # The Shakespeare hallucination
+    sample = DEMO_SAMPLES[-1]  # The Shakespeare hallucination
     combined = scorer.score(
         question=sample["input"],
         answer=sample["actual_output"],
@@ -1335,7 +1742,7 @@ def run_power_demo() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Chapter 2 companion — hallucination detection demos"
+        description="Chapter 2 companion: hallucination detection demos"
     )
     parser.add_argument(
         "--demo",
@@ -1346,7 +1753,7 @@ def main() -> None:
     args = parser.parse_args()
 
     print("\nChapter 2: Detecting Hallucinations Before Your Users Do")
-    print("Hardening LLM Systems in Production — Companion Code")
+    print("Hardening LLM Systems in Production: Companion Code")
     print("=" * 60)
 
     if not _DEEPEVAL_AVAILABLE:
