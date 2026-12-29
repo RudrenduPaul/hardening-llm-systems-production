@@ -54,6 +54,8 @@ pip-audit -r ../requirements.txt --format json -o pip-audit.json
 python ch01_scripts.py --audit-report pip-audit.json
 ```
 
+A package name that is also an everyday word, such as `requests`, matches many unrelated products, so a `--scan` of the root `requirements.txt` reports KEV entries that do not apply to these libraries. Use `--audit-report` to decide what to patch.
+
 Both exit 0 with no KEV match, 1 with a KEV match, and 2 if the check did not complete (including a report in which `pip-audit` skipped a package). `--scan` reads package names only and warns about `-r`, `-e`, and URL lines, which you need to scan separately. Set `NVD_API_KEY` to raise the NVD limit from 5 to 50 requests per 30 seconds; without it, scanning the root `requirements.txt` takes several minutes.
 
 `pip-audit` itself exits 1 when it finds any advisory. In CI, let that step continue so `--audit-report` can decide, and delete the old report first so a stale file is never read.
