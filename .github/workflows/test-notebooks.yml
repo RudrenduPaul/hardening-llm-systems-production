@@ -121,6 +121,7 @@ jobs:
       - name: Run chapter pytest suites
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
+          python -m pytest ch01-what-breaks-after-you-ship/test_ch01_scripts.py -v --tb=short
           python -m pytest ch04-prompt-injection-defense/ch04_injection_tests.py -v --tb=short
           python -m pytest ch05-rag-retrieval-security/ch05_retrieval_security_tests.py -v --tb=short
           python -m pytest ch06-red-teaming/ch06_redteam_ci_tests.py -v --tb=short

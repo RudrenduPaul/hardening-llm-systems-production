@@ -1,4 +1,4 @@
-> **Living document**: This file is updated as libraries and regulations evolve. Last updated: 2026-12-28.
+> **Living document**: This file is updated as libraries and regulations evolve. Last updated: 2026-12-29.
 
 > **Versions follow the repository.** Install with `pip install -r requirements.txt -c constraints.txt` from the repository root. `requirements.txt` pins or bounds each package and `constraints.txt` locks the full set. The CI workflow at `.github/workflows/test-notebooks.yml` installs them weekly on Python 3.10 and 3.11.
 
@@ -392,6 +392,20 @@ tests:
 
 ---
 
+### C.5.4 pip-audit
+
+```bash
+# pip-audit: known-vulnerability scan of installed Python packages
+# pip install pip-audit==2.10.1
+pip-audit --format json -o pip-audit.json    # exits 1 when it finds any advisory
+
+# from ch01-what-breaks-after-you-ship: cross-reference the findings with CISA KEV
+python ch01_scripts.py --audit-report pip-audit.json
+# Chapter 1 (listing 1.1, dependency scan)
+```
+
+---
+
 ## C.6 Observability
 
 ### C.6.1 Arize Phoenix
@@ -615,7 +629,7 @@ Use this checklist when deploying or integrating a Model Context Protocol (MCP) 
 
 ## C.11 Complete requirements.txt for the companion repository
 
-This is a copy of `requirements.txt` at the repository root, taken on 2026-12-28 (explanatory comments are shortened). If the two differ, `requirements.txt` in the repository is the current one.
+This is a copy of `requirements.txt` at the repository root, taken on 2026-12-29 (explanatory comments are shortened). If the two differ, `requirements.txt` in the repository is the current one.
 
 ```
 # ============================================================
@@ -632,7 +646,7 @@ This is a copy of `requirements.txt` at the repository root, taken on 2026-12-28
 # ============================================================
 
 # Chapter cross-reference:
-# Ch1:  requests
+# Ch1:  requests, pip-audit
 # Ch2:  deepeval, ragas, datasets, scipy, scikit-learn, openai
 # Ch3:  deepeval, ragas, langchain, openai
 # Ch4:  llm-guard, pydantic, openai, pytest (sentence-transformers/scikit-learn/numpy for the
@@ -746,6 +760,7 @@ tenacity==8.2.3
 # ============================================================
 pytest>=8.2.0,<9.0
 pytest-asyncio==0.23.6
+pip-audit==2.10.1
 
 # Optional, chapter 9 listing 9.6 and the chapter 11 RAG guard (these pull torch and download models):
 #   pip install guardrails-ai-valid-length==0.1.0 guardrails-ai-toxic-language==0.0.2 guardrails-ai-detect-pii==0.0.6

@@ -263,7 +263,7 @@ Cybersecurity and Infrastructure Security Agency (n.d.). *Known exploited vulner
 
 National Vulnerability Database (n.d.). *Developers: Start here.* https://nvd.nist.gov/developers/start-here
 
-The Register (2025, July 21). *Vibe coding service Replit deleted production database.* https://www.theregister.com/software/2025/07/21/vibe_coding_service_replit_deleted_production_database/719783
+The Register (2025, July 21). *Vibe coding service Replit deleted production database.* https://www.theregister.com/software/2025/07/21/vibe-coding-service-replit-deleted-production-database/7197833
 
 The Register (2023, April 6). *Samsung reportedly leaked its own secrets through ChatGPT.* https://www.theregister.com/software/2023/04/06/samsung-reportedly-leaked-its-own-secrets-through-chatgpt/895536
 
@@ -621,7 +621,7 @@ Langfuse (n.d.). *Langfuse documentation.* https://langfuse.com/docs
 
 ### Sources cited in Chapter 11
 
-The Register (2023, April 6). *Samsung reportedly leaked its own secrets through ChatGPT.* https://www.theregister.com/2023/04/06/samsung_reportedly_leaked_its_own
+The Register (2023, April 6). *Samsung reportedly leaked its own secrets through ChatGPT.* https://www.theregister.com/software/2023/04/06/samsung-reportedly-leaked-its-own-secrets-through-chatgpt
 
 BerriAI (n.d.). *LiteLLM [Source code].* https://github.com/BerriAI/litellm
 

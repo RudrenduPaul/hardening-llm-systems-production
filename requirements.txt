@@ -12,7 +12,7 @@
 # ============================================================
 
 # Chapter cross-reference:
-# Ch1:  requests
+# Ch1:  requests, pip-audit
 # Ch2:  deepeval, ragas, datasets, scipy, scikit-learn, openai
 # Ch3:  deepeval, ragas, langchain, openai
 # Ch4:  llm-guard, pydantic, openai, pytest (sentence-transformers/scikit-learn/numpy for the
@@ -130,6 +130,8 @@ tenacity==8.2.3
 # ============================================================
 pytest>=8.2.0,<9.0
 pytest-asyncio==0.23.6
+# Chapter 1 listing 1.1 dependency scan
+pip-audit==2.10.1
 
 # Optional, chapter 9 listing 9.6 and the chapter 11 RAG guard (these pull torch and download models):
 #   pip install guardrails-ai-valid-length==0.1.0 guardrails-ai-toxic-language==0.0.2 guardrails-ai-detect-pii==0.0.6
