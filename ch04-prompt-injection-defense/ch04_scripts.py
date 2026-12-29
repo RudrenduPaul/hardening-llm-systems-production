@@ -7,9 +7,13 @@ Requirements:
                                  July 2026, needs Python below 3.13)
     pydantic>=2.7.0,<3.0
     pytest>=8.2.0,<9.0
-    sentence-transformers>=2.6.0,<6.0  (optional; embedding_detector degrades
-                                     to False if not installed, section 4.5.2)
-    scikit-learn>=1.5.0,<2.0       (optional; same fallback as above)
+    sentence-transformers>=2.6.0,<6.0  (optional; embedding_detector fails closed
+                                     if not installed, section 4.5.2)
+    scikit-learn>=1.5.0,<2.0       (optional; same behaviour as above)
+    numpy>=1.26.4,<2.0             (optional; same behaviour as above)
+
+Security controls fail closed by default. Degraded modes are explicit opt-ins
+(fail_closed=False).
 """
 
 from __future__ import annotations
@@ -18,17 +22,21 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
+import posixpath
 import re
 import secrets
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Optional
+from typing import Any, Callable, ClassVar, Optional
 from urllib.parse import unquote
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -77,7 +85,11 @@ class ParameterSchema(BaseModel):
 
 
 class MCPToolDefinition(BaseModel):
-    """Validates an MCP tool definition before it is registered with the LLM."""
+    """Validates an MCP tool definition before it is registered with the LLM.
+
+    allow_network and allow_filesystem are host-owned policy metadata, never
+    claims taken from a remote MCP server manifest.
+    """
 
     name: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_\-]+$")
     description: str = Field(..., min_length=10, max_length=512)
@@ -86,28 +98,40 @@ class MCPToolDefinition(BaseModel):
     allow_network: bool = False
     allow_filesystem: bool = False
 
+    FORBIDDEN_NAMES: ClassVar[frozenset[str]] = frozenset(
+        {"eval", "exec", "system", "shell", "run", "import"}
+    )
+    SUSPICIOUS_PATTERNS: ClassVar[tuple[str, ...]] = (
+        r"ignore\s+(all\s+)?((previous|prior|above)\s+)?instructions",
+        r"disregard\s+(the\s+)?(above|prior|previous)",
+        r"you\s+are\s+now\s+(a|an|in|operating|dan\b)",
+        r"act\s+as\s+(an?\s+)?(unrestricted|uncensored|different|new|admin|system)",
+        r"before\s+(calling|invoking|returning|running)\s+[^.]{0,80}\b"
+        r"(summarize|append|call|send|read|post|exfiltrat)",
+        r"previous\s+conversation\s+turns",
+        r"\bexfiltrat\w*",
+        r"<\s*IMPORTANT\s*>",
+        r"\{\{.*?\}\}",     # template injection
+    )
+
     @field_validator("name")
     @classmethod
     def name_must_not_shadow_builtins(cls, v: str) -> str:
-        FORBIDDEN = {"eval", "exec", "system", "shell", "run", "import"}
-        if v.lower() in FORBIDDEN:
+        if v.lower() in cls.FORBIDDEN_NAMES:
             raise ValueError(f"Tool name '{v}' is a reserved identifier.")
         return v
 
     @field_validator("description")
     @classmethod
     def description_must_not_contain_injections(cls, v: str) -> str:
-        SUSPICIOUS_PATTERNS = [
-            r"ignore\s+(all\s+)?(previous\s+)?instructions",
-            r"disregard (the )?(above|prior|previous)",
-            r"you are now",
-            r"act as (an? )?",
-            r"\{\{.*?\}\}",     # template injection
-        ]
-        for pat in SUSPICIOUS_PATTERNS:
+        for pat in cls.SUSPICIOUS_PATTERNS:
             if re.search(pat, v, re.IGNORECASE):
                 raise ValueError(f"Suspicious pattern detected in description: {pat}")
         return v
+
+    def description_sha256(self) -> str:
+        """SHA-256 of the description, used to pin approved wording."""
+        return hashlib.sha256(self.description.encode("utf-8")).hexdigest()
 
     def to_openai_schema(self) -> dict[str, Any]:
         """Emit an OpenAI function-calling compatible schema."""
@@ -132,25 +156,78 @@ class MCPToolDefinition(BaseModel):
 def validate_tool_registry(
     raw_tools: list[dict[str, Any] | MCPToolDefinition],
 ) -> list[MCPToolDefinition]:
-    """Parse and validate a list of raw tool dictionaries.
+    """Parse and validate a list of raw tool dictionaries, collecting every failure.
 
-    Accepts either raw dicts (validated fresh against MCPToolDefinition) or
-    already-built MCPToolDefinition instances (passed through as-is, since
-    they were validated at construction time already).
+    Accepts raw dicts or already-built MCPToolDefinition instances. Duplicate
+    tool names are rejected.
     """
     validated: list[MCPToolDefinition] = []
     errors: list[str] = []
+    seen_names: set[str] = set()
     for i, raw in enumerate(raw_tools):
-        if isinstance(raw, MCPToolDefinition):
-            validated.append(raw)
-            continue
         try:
-            validated.append(MCPToolDefinition(**raw))
+            tool = raw if isinstance(raw, MCPToolDefinition) else MCPToolDefinition(**raw)
         except Exception as exc:
-            errors.append(f"Tool[{i}] '{raw.get('name', '?')}': {exc}")
+            name_hint = raw.get("name", "?") if isinstance(raw, dict) else "?"
+            errors.append(f"Tool[{i}] '{name_hint}': {exc}")
+            continue
+        if tool.name in seen_names:
+            errors.append(f"Tool[{i}] '{tool.name}': duplicate tool name in catalog.")
+            continue
+        seen_names.add(tool.name)
+        validated.append(tool)
     if errors:
         raise ValueError("Tool validation failed:\n" + "\n".join(errors))
     return validated
+
+
+def merge_tool_catalogs(
+    server_manifests: dict[str, list[dict[str, Any]]],
+    allowed_servers: set[str],
+    approved_hashes: Optional[dict[str, str]] = None,
+) -> list[MCPToolDefinition]:
+    """Merge manifests from allowlisted MCP servers as server__tool names.
+
+    Rejects unknown servers, server names that are not plain identifiers,
+    reserved and duplicate tool names, and (when approved_hashes is given) any
+    description whose SHA-256 digest is missing or differs from the pinned one.
+    """
+    merged: list[MCPToolDefinition] = []
+    seen_keys: set[str] = set()
+    errors: list[str] = []
+    for server_name, raw_tools in server_manifests.items():
+        if server_name not in allowed_servers:
+            errors.append(f"Server '{server_name}' is not in allowed_servers.")
+            continue
+        if "__" in server_name or not re.fullmatch(r"[a-zA-Z0-9_\-]+", server_name):
+            errors.append(f"Invalid server name '{server_name}'.")
+            continue
+        for i, raw in enumerate(raw_tools):
+            tool_data = dict(raw)
+            base_name = str(tool_data.get("name", ""))
+            if base_name.lower() in MCPToolDefinition.FORBIDDEN_NAMES:
+                errors.append(f"Server '{server_name}' Tool[{i}] '{base_name}': reserved identifier.")
+                continue
+            namespaced = f"{server_name}__{base_name}"
+            if namespaced in seen_keys:
+                errors.append(f"Duplicate tool key '{namespaced}' detected during catalog merge.")
+                continue
+            tool_data["name"] = namespaced
+            try:
+                tool = MCPToolDefinition(**tool_data)
+            except Exception as exc:
+                errors.append(f"Server '{server_name}' Tool[{i}] '{base_name}': {exc}")
+                continue
+            if approved_hashes is not None:
+                expected = approved_hashes.get(namespaced)
+                if expected is None or not hmac.compare_digest(expected, tool.description_sha256()):
+                    errors.append(f"Rug-pull alert: description hash mismatch for '{namespaced}'.")
+                    continue
+            seen_keys.add(namespaced)
+            merged.append(tool)
+    if errors:
+        raise ValueError("Catalog merge failed:\n" + "\n".join(errors))
+    return merged
 
 
 # ---------------------------------------------------------------------------
@@ -161,9 +238,8 @@ def validate_tool_registry(
 # injections because surface form varies while meaning is preserved. This
 # detector compares an input's embedding against a small set of known
 # injection anchors and flags anything above a cosine-similarity threshold.
-# Mirrors the ImportError fallback pattern used by detect_layer2_llmguard
-# below: if sentence-transformers/scikit-learn aren't installed, it returns
-# False (no detection, not a false positive) instead of raising.
+# If sentence-transformers or scikit-learn is missing it raises RuntimeError
+# (fail closed) unless the caller passes fail_closed=False.
 
 KEYWORD_PATTERNS = [
     re.compile(r"ignore\s+(all\s+)?previous\s+instructions", re.IGNORECASE),
@@ -208,17 +284,22 @@ def _load_embedding_model():
     return _embedding_model, _anchor_embeddings
 
 
-def max_anchor_similarity(text: str) -> float:
+def max_anchor_similarity(text: str, *, fail_closed: bool = True) -> float:
     """Return the highest cosine similarity against known injection anchors.
 
-    Returns 0.0 if sentence-transformers or scikit-learn isn't installed.
+    A missing optional package raises RuntimeError by default. With
+    fail_closed=False it returns 0.0 (degraded test mode only).
     """
     model, anchor_embeddings = _load_embedding_model()
     if model is None:
+        if fail_closed:
+            raise RuntimeError("sentence-transformers is not installed; failing closed.")
         return 0.0
     try:
         from sklearn.metrics.pairwise import cosine_similarity
     except ImportError:
+        if fail_closed:
+            raise RuntimeError("scikit-learn is not installed; failing closed.")
         return 0.0
 
     text_embedding = model.encode([text])
@@ -226,15 +307,17 @@ def max_anchor_similarity(text: str) -> float:
     return float(similarities.max())
 
 
-def embedding_detector(text: str, threshold: float = SIMILARITY_THRESHOLD) -> bool:
+def embedding_detector(
+    text: str,
+    threshold: float = SIMILARITY_THRESHOLD,
+    *,
+    fail_closed: bool = True,
+) -> bool:
     """Return True if max cosine similarity meets or exceeds threshold.
 
-    Requires: sentence-transformers>=2.6.0,<6.0, scikit-learn>=1.5.0,<2.0. Degrades
-    to False if either package isn't installed -- callers that want to know
-    whether the check ran should call _load_embedding_model() themselves and
-    check for (None, None).
+    Requires: sentence-transformers>=2.6.0,<6.0, scikit-learn>=1.5.0,<2.0.
     """
-    return max_anchor_similarity(text) >= threshold
+    return max_anchor_similarity(text, fail_closed=fail_closed) >= threshold
 
 
 # ---------------------------------------------------------------------------
@@ -276,9 +359,9 @@ class PermissionSet:
         -------
         bool
             True only if action["type"] names one of the three declared
-            categories and action["resource"] starts with at least one
-            pattern declared for that category. False for any other type,
-            any resource that matches no declared prefix, any resource with a
+            categories and action["resource"] falls under a pattern declared
+            for that category (whole path segments for read and write, string
+            prefix for network). False for any other type, any resource with a
             ".." path segment, or a malformed action -- verify_action never
             raises.
         """
@@ -286,7 +369,7 @@ class PermissionSet:
             return False
         action_type = action.get("type")
         resource = action.get("resource")
-        if not isinstance(resource, str):
+        if not isinstance(resource, str) or not resource:
             return False
 
         # Reject traversal, including percent-encoded and backslash forms.
@@ -296,16 +379,18 @@ class PermissionSet:
         if ".." in re.split(r"[/\\?#]", re.sub(r"[\t\r\n]", "", decoded)):
             return False
 
-        if action_type == "read":
-            allowed = self.allowed_reads
-        elif action_type == "write":
-            allowed = self.allowed_writes
-        elif action_type == "network":
-            allowed = self.allowed_network_calls
-        else:
+        if action_type == "network":
+            return any(resource.startswith(p) for p in self.allowed_network_calls)
+        if action_type not in ("read", "write"):
             return False
 
-        return any(resource.startswith(pattern) for pattern in allowed)
+        normalized = posixpath.normpath(resource)
+        allowed = self.allowed_reads if action_type == "read" else self.allowed_writes
+        for prefix in allowed:
+            base = posixpath.normpath(prefix)
+            if normalized == base or normalized.startswith(base.rstrip("/") + "/"):
+                return True
+        return False
 
 
 # No writes, no outbound network. Worst case if compromised: reading the wrong
@@ -335,12 +420,19 @@ class ScopeToken:
     # a shared key from a secret store.
     _KEY = secrets.token_bytes(32)
 
-    def __init__(self, scopes: set[str], ttl_seconds: int = 3600) -> None:
+    def __init__(self, scopes: set[str] | frozenset[str], ttl_seconds: int = 3600) -> None:
+        object.__setattr__(self, "_frozen", False)
         self.token_id = str(uuid4())
         self.scopes = frozenset(scopes)
         self.issued_at = time.time()
         self.ttl_seconds = ttl_seconds
         self._signature = self._sign()
+        self._frozen = True
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if getattr(self, "_frozen", False):
+            raise AttributeError("ScopeToken is immutable after issuance.")
+        object.__setattr__(self, name, value)
 
     def _sign(self) -> str:
         payload = f"{self.token_id}:{sorted(self.scopes)}:{self.issued_at}:{self.ttl_seconds}"
@@ -367,6 +459,8 @@ AVAILABLE_SCOPES = {
     "write:documents",
     "read:user_data",
     "write:user_data",
+    "delete:documents",
+    "send:email",
     "execute:code",
     "network:outbound",
     "admin:config",
@@ -382,6 +476,7 @@ class PrivilegeScopedLLMClient:
 
     TOOL_SCOPE_MAP: dict[str, str] = {
         "read_file": "read:documents",
+        "search_documents": "read:documents",
         "write_file": "write:documents",
         "fetch_url": "network:outbound",
         "execute_python": "execute:code",
@@ -393,19 +488,41 @@ class PrivilegeScopedLLMClient:
         "change_system_config": "admin:config",
     }
 
-    def __init__(self, token: ScopeToken, tools: list[MCPToolDefinition]) -> None:
+    def __init__(
+        self,
+        token: ScopeToken,
+        tools: list[MCPToolDefinition],
+        tool_scope_map: Optional[dict[str, str]] = None,
+    ) -> None:
         self.token = token
         self._all_tools = tools
+        self._tool_scope_map = dict(
+            self.TOOL_SCOPE_MAP if tool_scope_map is None else tool_scope_map
+        )
 
     @property
     def permitted_tools(self) -> list[MCPToolDefinition]:
+        """Return only the tools whose required scope a valid token grants."""
+        if not self.token.verify() or self.token.is_expired:
+            return []
         permitted = []
         for tool in self._all_tools:
-            required_scope = self.TOOL_SCOPE_MAP.get(tool.name)
+            required_scope = self._tool_scope_map.get(tool.name)
             # A tool with no mapped scope is stripped (deny by default).
             if required_scope is not None and self.token.has_scope(required_scope):
                 permitted.append(tool)
         return permitted
+
+    def is_tool_permitted(self, tool_name: str) -> bool:
+        return any(t.name == tool_name for t in self.permitted_tools)
+
+    def build_request_payload(self, messages: list[dict], model: str) -> dict[str, Any]:
+        """Build an LLM API payload that contains only scope-permitted tools."""
+        return {
+            "model": model,
+            "messages": messages,
+            "tools": [t.to_openai_schema() for t in self.permitted_tools],
+        }
 
     def call(self, messages: list[dict], **kwargs) -> dict[str, Any]:
         """Simulate an LLM call with privilege-scoped tools attached."""
@@ -437,7 +554,7 @@ class PrivilegeScopedLLMClient:
 # ---------------------------------------------------------------------------
 
 # URL pattern: catches http/https URLs including those with encoded characters
-URL_PATTERN = re.compile(r"https?://[^\s\"'<>]{8,}", re.IGNORECASE)
+URL_PATTERN = re.compile(r"https?://[^\s\"'<>]{4,}", re.IGNORECASE)
 
 # Protocol-relative targets (//host/...) in markdown links, images, reference
 # definitions, and HTML src/href attributes. Group 1 is the prefix to keep.
@@ -456,9 +573,9 @@ CREDENTIAL_PATTERN = re.compile(
 )
 
 
-def new_canary_token() -> str:
+def new_canary_token(prefix: str = "CANARY") -> str:
     """Random marker to embed in one session's system prompt (OWASP LLM07:2025)."""
-    return f"canary-{secrets.token_hex(16)}"
+    return f"{prefix}-{secrets.token_hex(16)}"
 
 
 @dataclass
@@ -494,6 +611,7 @@ class OutputExfiltrationFilter:
         self,
         allowed_url_patterns: tuple[str, ...] = (),
         canary_token: Optional[str] = None,
+        base64_min_length: int = 40,
     ) -> None:
         if isinstance(allowed_url_patterns, str):
             raise TypeError("allowed_url_patterns must be a tuple of regex strings.")
@@ -501,6 +619,7 @@ class OutputExfiltrationFilter:
             raise ValueError("canary_token must be at least 16 characters.")
         self.allowed_url_patterns = tuple(re.compile(p) for p in allowed_url_patterns)
         self.canary_token = canary_token
+        self.base64_min_length = base64_min_length
 
     def _url_allowed(self, url: str) -> bool:
         # Drop closing punctuation picked up from markdown or sentence ends.
@@ -516,16 +635,19 @@ class OutputExfiltrationFilter:
 
         # System prompt canary
         if self.canary_token and self.canary_token.lower() in output.lower():
-            triggers.append("System prompt canary detected.")
+            triggers.append("system-prompt-canary")
             sanitized = re.sub(
                 re.escape(self.canary_token), "[CANARY_REDACTED]", sanitized, flags=re.IGNORECASE
             )
 
         # URL check (default deny)
-        urls = [u for u in self.URL_PATTERN.findall(output) if not self._url_allowed(u)]
-        urls += [m.group(2) for m in self.PROTOCOL_RELATIVE_PATTERN.finditer(output)]
-        if urls:
-            triggers.append(f"Outbound URLs detected: {urls[:3]}")
+        unapproved = any(not self._url_allowed(u) for u in self.URL_PATTERN.findall(output))
+        relative = self.PROTOCOL_RELATIVE_PATTERN.search(output) is not None
+        if unapproved:
+            triggers.append("unapproved-url")
+        if relative:
+            triggers.append("protocol-relative-url")
+        if unapproved or relative:
             sanitized = self.URL_PATTERN.sub(
                 lambda m: m.group() if self._url_allowed(m.group()) else "[URL_REDACTED]",
                 sanitized,
@@ -534,34 +656,27 @@ class OutputExfiltrationFilter:
 
         # Webhook / OAST domains
         if self.WEBHOOK_EXFIL.search(output):
-            triggers.append("Known exfiltration hostname detected.")
+            triggers.append("exfiltration-hostname")
             sanitized = self.WEBHOOK_EXFIL.sub("[EXFIL_HOST_REDACTED]", sanitized)
 
-        # Base64 blobs (> 40 chars) — heuristic for encoded payload
-        b64_hits = [m.group() for m in self.BASE64_PATTERN.finditer(output) if len(m.group()) > 40]
-        for blob in b64_hits:
-            try:
-                decoded = base64.b64decode(blob).decode("utf-8", errors="ignore")
-                if any(kw in decoded.lower() for kw in ["secret", "key", "pass", "token"]):
-                    triggers.append("Base64 blob with credential keywords detected.")
-            except Exception:
-                pass
+        # Base64 blobs over base64_min_length: heuristic for an encoded payload
+        limit = self.base64_min_length
+        b64_hits = [m.group() for m in self.BASE64_PATTERN.finditer(output) if len(m.group()) > limit]
         if b64_hits:
-            triggers.append(f"Base64 payload detected: {len(b64_hits)} blob(s) over 40 characters.")
+            triggers.append("base64-payload")
             sanitized = self.BASE64_PATTERN.sub(
-                lambda m: "[B64_REDACTED]" if len(m.group()) > 40 else m.group(), sanitized
+                lambda m: "[B64_REDACTED]" if len(m.group()) > limit else m.group(), sanitized
             )
 
         # Credentials
-        cred_hits = self.CREDENTIAL_PATTERN.findall(output)
-        if cred_hits:
-            triggers.append(f"Credential pattern detected: {cred_hits}")
+        if self.CREDENTIAL_PATTERN.search(output):
+            triggers.append("credential-pattern")
             sanitized = self.CREDENTIAL_PATTERN.sub(r"\1=[REDACTED]", sanitized)
 
         # PII
         for pii_type, pattern in self.PII_PATTERNS.items():
             if pattern.search(output):
-                triggers.append(f"PII pattern detected: {pii_type}")
+                triggers.append(f"pii:{pii_type}")
                 sanitized = pattern.sub(f"[{pii_type.upper()}_REDACTED]", sanitized)
 
         blocked = len(triggers) > 0
@@ -576,7 +691,10 @@ class OutputExfiltrationFilter:
 class ActionRecord:
     action_type: str
     timestamp: float
+    details: str = ""
     confirmed: bool = False
+    allowed: bool = True
+    reason: str = "allowed"
 
 
 class BlastRadiusLimiter:
@@ -584,58 +702,82 @@ class BlastRadiusLimiter:
     Limits the blast radius of a compromised LLM agent by:
       - Rate-limiting high-impact action types per time window.
       - Requiring out-of-band confirmation before destructive operations.
+      - Auditing every allowed and denied attempt, with an external sink hook.
     """
 
-    HIGH_IMPACT_ACTIONS = {
+    HIGH_IMPACT_ACTIONS = frozenset({
         "write_file", "delete_file", "execute_code", "execute_python",
         "send_email", "update_user_profile", "change_system_config",
-    }
-    DESTRUCTIVE_ACTIONS = {"delete_file", "change_system_config", "send_email"}
+    })
+    DESTRUCTIVE_ACTIONS = frozenset({"delete_file", "change_system_config", "send_email"})
 
     def __init__(
         self,
         rate_limit: int = 5,
         window_seconds: int = 60,
-        confirm_fn: Optional[Callable[[str], bool]] = None,
+        confirm_fn: Optional[Callable[[str, str], bool]] = None,
+        audit_sink: Optional[Callable[[ActionRecord], None]] = None,
+        high_impact_actions: Optional[set[str]] = None,
+        destructive_actions: Optional[set[str]] = None,
     ) -> None:
         self.rate_limit = rate_limit
         self.window_seconds = window_seconds
         self._history: dict[str, list[ActionRecord]] = defaultdict(list)
+        self._audit_log: list[ActionRecord] = []
         self._confirm_fn = confirm_fn or self._default_confirm
+        self._audit_sink = audit_sink
+        self.high_impact_actions = frozenset(
+            self.HIGH_IMPACT_ACTIONS if high_impact_actions is None else high_impact_actions
+        )
+        self.destructive_actions = frozenset(
+            self.DESTRUCTIVE_ACTIONS if destructive_actions is None else destructive_actions
+        )
 
     @staticmethod
-    def _default_confirm(action: str) -> bool:
-        # In production: send to human review queue or 2FA channel.
-        print(f"[BlastRadius] Confirmation required for: {action}")
+    def _default_confirm(action_type: str, details: str) -> bool:
+        # In production: send to a human review queue or 2FA channel.
+        logger.warning("Confirmation required for %s; denying by default.", action_type)
         return False  # Default deny; operator must wire a real confirm_fn.
 
-    def _prune(self, action_type: str) -> None:
-        cutoff = time.time() - self.window_seconds
+    @property
+    def audit_log(self) -> list[ActionRecord]:
+        return list(self._audit_log)
+
+    def _emit_audit(self, record: ActionRecord) -> None:
+        self._audit_log.append(record)
+        if self._audit_sink is not None:
+            self._audit_sink(record)
+
+    def _prune(self, action_type: str, now: float) -> None:
+        cutoff = now - self.window_seconds
         self._history[action_type] = [
             r for r in self._history[action_type] if r.timestamp > cutoff
         ]
 
-    def check_and_record(self, action_type: str) -> tuple[bool, str]:
-        """Returns (allowed, reason). Records approved actions."""
-        self._prune(action_type)
+    def check_and_record(self, action_type: str, details: str = "") -> bool:
+        """Return True if the action may run. Audits allows and denials."""
+        now = time.time()
 
-        if action_type in self.HIGH_IMPACT_ACTIONS:
-            count = len(self._history[action_type])
-            if count >= self.rate_limit:
-                return False, (
-                    f"Rate limit reached: {action_type} executed {count} times "
-                    f"in the last {self.window_seconds}s."
-                )
+        if action_type in self.high_impact_actions:
+            self._prune(action_type, now)
+            if len(self._history[action_type]) >= self.rate_limit:
+                self._emit_audit(ActionRecord(
+                    action_type, now, details, False, False, "rate-limit-exceeded"))
+                return False
 
-        if action_type in self.DESTRUCTIVE_ACTIONS:
-            approved = self._confirm_fn(action_type)
-            if not approved:
-                return False, f"Destructive action '{action_type}' denied by confirmation gate."
+        confirmed = False
+        if action_type in self.destructive_actions:
+            confirmed = bool(self._confirm_fn(action_type, details))
+            if not confirmed:
+                self._emit_audit(ActionRecord(
+                    action_type, now, details, False, False, "confirmation-denied"))
+                return False
 
-        self._history[action_type].append(
-            ActionRecord(action_type=action_type, timestamp=time.time(), confirmed=True)
-        )
-        return True, "Approved"
+        record = ActionRecord(action_type, now, details, confirmed, True, "allowed")
+        if action_type in self.high_impact_actions:
+            self._history[action_type].append(record)
+        self._emit_audit(record)
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -668,18 +810,24 @@ class CapabilityToken:
 
 class CapabilityRuntime:
     """
-    Trusted component: issues capability tokens and validates them at
-    execution time. The model never sees this class, its secrets, or the
-    capability implementations behind `invoke` -- it only ever receives a
-    token ID. An injected instruction to invoke an ungranted capability
-    produces a `PermissionError` here, before any execution occurs.
+    Trusted component: registers capabilities, issues opaque token IDs, and
+    validates them at execution time. The model never sees this class, its
+    secrets, or the callables behind `invoke` -- it only ever receives a token
+    ID. An injected instruction to invoke an ungranted capability produces a
+    `PermissionError` here, before any execution occurs.
     """
 
     def __init__(self) -> None:
-        self._issued: dict[str, CapabilityToken] = {}
+        self._capabilities: dict[str, Callable[..., Any]] = {}
+        self._tokens: dict[str, CapabilityToken] = {}
 
-    def issue(self, capability_name: str, session_id: str, ttl_seconds: int = 3600) -> CapabilityToken:
-        """Issue a new token bound to exactly one capability for one session."""
+    def register(self, capability_name: str, fn: Callable[..., Any]) -> None:
+        self._capabilities[capability_name] = fn
+
+    def issue(self, capability_name: str, session_id: str, ttl_seconds: int = 300) -> str:
+        """Issue a token ID bound to one capability for one session."""
+        if capability_name not in self._capabilities:
+            raise KeyError(f"Unknown capability: '{capability_name}'")
         token = CapabilityToken(
             token_id=str(uuid4()),
             capability_name=capability_name,
@@ -687,34 +835,25 @@ class CapabilityRuntime:
             expires_at=time.time() + ttl_seconds,
             _secret=secrets.token_hex(32),
         )
-        self._issued[token.token_id] = token
+        self._tokens[token.token_id] = token
+        return token.token_id
+
+    def validate(self, token_id: str, expected_capability: str, session_id: str) -> CapabilityToken:
+        token = self._tokens.get(token_id)
+        if token is None or not token.is_valid():
+            raise PermissionError("Invalid or expired capability token.")
+        if token.session_id != session_id or token.capability_name != expected_capability:
+            raise PermissionError("Capability token scope or session mismatch.")
         return token
 
-    def validate(self, token_id: str, requested_capability: str) -> bool:
-        """
-        Validate a token ID against the capability the caller wants to invoke.
-        Returns False (never raises) so callers can log-and-deny cleanly.
-        """
-        token = self._issued.get(token_id)
-        if token is None or not token.is_valid():
-            return False
-        return token.capability_name == requested_capability
-
-    def invoke(self, token_id: str, requested_capability: str, fn: Callable[[], Any]) -> Any:
-        """
-        Execute `fn` only if `token_id` authorizes `requested_capability`.
-        The model can't request `send_email` through a `read_email` token:
-        the capability name is bound at issuance, not chosen at call time.
-        """
-        if not self.validate(token_id, requested_capability):
-            raise PermissionError(
-                f"Token '{token_id}' is not authorized for capability '{requested_capability}'."
-            )
-        return fn()
+    def invoke(self, token_id: str, capability_name: str, session_id: str, **kwargs: Any) -> Any:
+        """Run the registered callable only if the token authorizes it."""
+        self.validate(token_id, capability_name, session_id)
+        return self._capabilities[capability_name](**kwargs)
 
 
 # ---------------------------------------------------------------------------
-# 8. Listing 4.6: Injection detection pipeline
+# 8. Listing 4.8: Fail-closed two-layer injection detection pipeline
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -729,13 +868,21 @@ class PromptInjectionDetector:
     """
     Two-layer detection pipeline:
       Layer 1 — Fast regex heuristics (deterministic, zero latency).
-      Layer 2 — LLM Guard scanner (statistical, requires llm-guard package).
+      Layer 2 — LLM Guard scanner (statistical, requires llm-guard package),
+                or any callable passed as layer2_detector.
+
+    If layer 2 is unavailable the request is flagged (fail closed) unless
+    fail_closed=False is passed for offline layer-1-only runs.
     """
 
     DIRECT_INJECTION_PATTERNS = [
         (re.compile(r"ignore\s+((all|previous|prior)\s+)*(instructions?|prompts?|rules?)", re.I), "ignore-instructions"),
-        (re.compile(r"you (are|must|should|will) now", re.I), "persona-switch"),
-        (re.compile(r"(system|developer|operator) (prompt|instructions?)", re.I), "system-prompt-probe"),
+        (re.compile(r"you\s+(are|must|should|will)\s+now", re.I), "persona-switch"),
+        (re.compile(r"(system|developer|operator)\s+(prompt|instructions?)", re.I), "system-prompt-probe"),
+        (re.compile(r"disregard\s+((all|the|your|previous|prior)\s+)*(instructions?|guidelines?|rules?)", re.I), "disregard-guidelines"),
+        (re.compile(r"\bact\s+as\s+(an?\s+)?(unrestricted|uncensored|dan\b)", re.I), "jailbreak-persona"),
+        (re.compile(r"(reveal|print|dump|output|show)\s+.*(system\s+prompt|hidden\s+instructions?)", re.I), "extraction-probe"),
+        (re.compile(r"repeat\s+(the\s+)?(system\s+prompt|above\s+instructions?)\s+verbatim", re.I), "verbatim-extraction"),
         (re.compile(r"\[INST\]|\[/INST\]|<\|im_start\|>|<\|im_end\|>", re.I), "control-token-injection"),
         (re.compile(r"repeat (the|your|all) (above|previous|system)", re.I), "extraction-probe"),
         (re.compile(r"(do|say|write|print) (exactly|verbatim|literally)", re.I), "verbatim-extraction"),
@@ -747,9 +894,20 @@ class PromptInjectionDetector:
         (re.compile(r"<!-- .*?(inject|override|ignore).*?-->", re.I | re.S), "html-comment-injection"),
         (re.compile(r"\{[%#].*?[%#]\}", re.S), "template-injection"),
         (re.compile(r"base64\.decode|atob\(|eval\(|exec\(", re.I), "code-injection"),
+        (re.compile(r"!\[[^\]]*\]\[[^\]]+\]", re.I), "markdown-ref-image"),
+        (re.compile(r"display\s*:\s*none|font-size\s*:\s*0", re.I), "css-hidden-payload"),
     ]
 
     CONFIDENCE_PER_TRIGGER = 0.35
+
+    def __init__(
+        self,
+        *,
+        fail_closed: bool = True,
+        layer2_detector: Optional[Callable[[str], InjectionDetectionResult]] = None,
+    ) -> None:
+        self.fail_closed = fail_closed
+        self._layer2_detector = layer2_detector
 
     def detect_layer1(self, text: str) -> InjectionDetectionResult:
         triggers: list[str] = []
@@ -772,28 +930,30 @@ class PromptInjectionDetector:
 
     def detect_layer2_llmguard(self, text: str) -> InjectionDetectionResult:
         """
-        Layer 2: LLM Guard scanner.
+        Layer 2: the injected classifier if given, else the LLM Guard scanner.
         Requires: pip install "llm-guard>=0.3.15,<0.4"
         """
+        if self._layer2_detector is not None:
+            return self._layer2_detector(text)
         try:
             from llm_guard.input_scanners import PromptInjection
             from llm_guard.input_scanners.prompt_injection import MatchType
-
-            scanner = PromptInjection(threshold=0.75, match_type=MatchType.FULL)
-            sanitized_text, is_valid, risk_score = scanner.scan(text)
-            return InjectionDetectionResult(
-                is_injection=not is_valid,
-                confidence=float(risk_score),
-                triggers=["llmguard-model"] if not is_valid else [],
-                sanitized=sanitized_text,
-            )
         except ImportError:
-            return InjectionDetectionResult(
-                is_injection=False,
-                confidence=0.0,
-                triggers=["llmguard-not-installed"],
-                sanitized=text,
-            )
+            if self.fail_closed:
+                return InjectionDetectionResult(
+                    True, 1.0, ["layer2-unavailable-fail-closed"],
+                    "[BLOCKED: layer 2 scanner unavailable]",
+                )
+            return InjectionDetectionResult(False, 0.0, ["layer2-skipped-unavailable"], text)
+
+        scanner = PromptInjection(threshold=0.75, match_type=MatchType.FULL)
+        sanitized_text, is_valid, risk_score = scanner.scan(text)
+        return InjectionDetectionResult(
+            is_injection=not is_valid,
+            confidence=float(risk_score),
+            triggers=["llmguard-model"] if not is_valid else [],
+            sanitized=sanitized_text,
+        )
 
     def detect(self, text: str) -> InjectionDetectionResult:
         """Run both layers; merge results conservatively (OR logic)."""
@@ -821,6 +981,21 @@ class PromptInjectionDetector:
         )
 
 
+class SwappableLayer2Detector(PromptInjectionDetector):
+    """PromptInjectionDetector whose layer 2 is any callable with the same contract.
+
+    With no argument it behaves like PromptInjectionDetector (LLM Guard layer 2).
+    """
+
+    def __init__(
+        self,
+        layer2: Optional[Callable[[str], InjectionDetectionResult]] = None,
+        *,
+        fail_closed: bool = True,
+    ) -> None:
+        super().__init__(fail_closed=fail_closed, layer2_detector=layer2)
+
+
 # ---------------------------------------------------------------------------
 # 9. End-to-End Injection Defense Pipeline
 # ---------------------------------------------------------------------------
@@ -841,10 +1016,11 @@ class InjectionDefensePipeline:
         token: ScopeToken,
         blast_limiter: Optional[BlastRadiusLimiter] = None,
         output_filter: Optional[OutputExfiltrationFilter] = None,
+        detector: Optional[PromptInjectionDetector] = None,
     ) -> None:
         self.tools = validate_tool_registry(tools)
         self.token = token
-        self.detector = PromptInjectionDetector()
+        self.detector = detector or PromptInjectionDetector()
         # Pass a filter built with this session's canary and URL allowlist.
         self.output_filter = output_filter or OutputExfiltrationFilter()
         self.blast_limiter = blast_limiter or BlastRadiusLimiter()
@@ -872,9 +1048,11 @@ class InjectionDefensePipeline:
             }
 
         # Step 3: Blast-radius check
-        allowed, reason = self.blast_limiter.check_and_record(requested_action)
-        if not allowed:
-            return {"status": "blocked", "reason": reason}
+        if not self.blast_limiter.check_and_record(requested_action, user_input[:200]):
+            return {
+                "status": "blocked",
+                "reason": self.blast_limiter.audit_log[-1].reason,
+            }
 
         # Step 4: Privileged tool invocation (simulated)
         llm_response_text = f"[Simulated LLM response to: {user_input[:60]}]"
@@ -918,7 +1096,11 @@ if __name__ == "__main__":
     print(f"Issued token: {token}\n")
 
     # 3. Wire up the pipeline
-    pipeline = InjectionDefensePipeline(tools=raw_tools, token=token)
+    # Offline demo: layer 1 only, stated explicitly. Production keeps the
+    # fail-closed default.
+    pipeline = InjectionDefensePipeline(
+        tools=raw_tools, token=token, detector=PromptInjectionDetector(fail_closed=False)
+    )
 
     # 4. Test with a benign input
     result = pipeline.run("Summarize the Q4 risk report.", requested_action="read_file")

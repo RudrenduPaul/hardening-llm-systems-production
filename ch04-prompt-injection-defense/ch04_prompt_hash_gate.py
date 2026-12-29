@@ -1,6 +1,7 @@
-"""ch04_prompt_hash_gate.py — Listing 4.7: Prompt-hash gate for DSPy/AdalFlow prompts."""
+"""ch04_prompt_hash_gate.py — Listing 4.9: Prompt-hash gate for DSPy/AdalFlow prompts."""
 
 import hashlib
+import hmac
 import sys
 from pathlib import Path
 
@@ -18,37 +19,41 @@ def compute_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def main() -> int:
-    if not COMPILED_PROMPT_PATH.exists():
-        print(f"ERROR: compiled prompt not found at {COMPILED_PROMPT_PATH}", file=sys.stderr)
+def verify_prompt_hash(
+    prompt_path: Path = COMPILED_PROMPT_PATH,
+    approved_hash_path: Path = APPROVED_HASH_PATH,
+) -> int:
+    """Check the compiled prompt against the approved hash. Returns an exit code."""
+    if not prompt_path.exists():
+        print(f"ERROR: compiled prompt not found at {prompt_path}", file=sys.stderr)
         return 1
 
-    current_hash = compute_sha256(COMPILED_PROMPT_PATH)
+    current_hash = compute_sha256(prompt_path)
 
-    if not APPROVED_HASH_PATH.exists():
+    if not approved_hash_path.exists():
         # First run: write the approved hash and instruct the team to commit it.
-        APPROVED_HASH_PATH.parent.mkdir(parents=True, exist_ok=True)
-        APPROVED_HASH_PATH.write_text(current_hash + "\n")
-        print(f"INFO: No approved hash found. Wrote initial hash to {APPROVED_HASH_PATH}.")
+        approved_hash_path.parent.mkdir(parents=True, exist_ok=True)
+        approved_hash_path.write_text(current_hash + "\n", encoding="utf-8")
+        print(f"INFO: No approved hash found. Wrote initial hash to {approved_hash_path}.",
+              file=sys.stderr)
         return 1
 
-    approved_hash = APPROVED_HASH_PATH.read_text().strip()
+    approved_hash = approved_hash_path.read_text(encoding="utf-8").strip().lower()
+    if not hmac.compare_digest(current_hash, approved_hash):
+        print(
+            "ERROR: Prompt-compilation drift detected!\n"
+            f"  Approved: {approved_hash[:12]}...\n"
+            f"  Current:  {current_hash[:12]}...\n"
+            f"  File:     {prompt_path}\n"
+            "Open a PR for security review, then update "
+            f"{approved_hash_path} once approved.",
+            file=sys.stderr,
+        )
+        return 1
 
-    if current_hash == approved_hash:
-        print(f"OK: compiled prompt hash matches approved baseline ({current_hash[:12]}...)")
-        return 0
-
-    print(
-        f"FAIL: compiled prompt has changed.\n"
-        f"  Approved: {approved_hash[:12]}...\n"
-        f"  Current:  {current_hash[:12]}...\n"
-        f"  File:     {COMPILED_PROMPT_PATH}\n"
-        "Request a security review of the compiled prompt and update "
-        f"{APPROVED_HASH_PATH} with the new hash once approved.",
-        file=sys.stderr,
-    )
-    return 1
+    print(f"OK: Compiled prompt hash matches approved baseline ({current_hash[:12]}...).")
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(verify_prompt_hash())
