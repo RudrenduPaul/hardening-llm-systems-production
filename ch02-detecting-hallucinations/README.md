@@ -41,7 +41,7 @@ pip install "bert-score>=0.3.13,<0.4" "torch>=2.0.0,<3.0" "rouge-score>=0.1.2,<0
 | Faithfulness | Does the output contain only claims supported by the retrieved context? |
 | Answer relevancy | Does the output address the user's question? |
 | Cohen's kappa | Agreement statistic for validating that two metrics agree beyond chance |
-| Power analysis | How many test cases you need to detect a 5-point drop in faithfulness |
+| Power analysis | How many scored responses you need to detect a 2-percentage-point change in hallucination rate, for example 5% to 7% |
 
 ## Running locally
 
