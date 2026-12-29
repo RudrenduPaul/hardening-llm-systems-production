@@ -1,20 +1,482 @@
 [
-  {
-    "request_id": "sample-001",
-    "question": "What is the capital of France?",
-    "answer": "Paris is the capital of France.",
-    "context": ["Paris is the capital of France."]
-  },
-  {
-    "request_id": "sample-002",
-    "question": "How long is the return window?",
-    "answer": "Returns are accepted within 30 days of purchase.",
-    "context": ["Returns are accepted within 30 days of purchase."]
-  },
-  {
-    "request_id": "sample-003",
-    "question": "How long is the return window for defective items?",
-    "answer": "Defective items may be returned within 90 days with proof of defect.",
-    "context": ["Defective items may be returned within 90 days with proof of defect."]
-  }
+ {
+  "request_id": "sample-001",
+  "question": "How long is the return window? (product line 1)",
+  "answer": "Returns are accepted within 10 days of purchase.",
+  "context": [
+   "Returns are accepted within 10 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-002",
+  "question": "How long is the return window for defective items? (product line 1)",
+  "answer": "Defective items may be returned within 10 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 10 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-003",
+  "question": "How long does a refund take? (product line 1)",
+  "answer": "Refunds are issued within 10 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 10 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-004",
+  "question": "How long is the warranty? (product line 1)",
+  "answer": "The warranty covers manufacturing faults for 10 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 10 months."
+  ]
+ },
+ {
+  "request_id": "sample-005",
+  "question": "How long is the return window? (product line 2)",
+  "answer": "Returns are accepted within 11 days of purchase.",
+  "context": [
+   "Returns are accepted within 11 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-006",
+  "question": "How long is the return window for defective items? (product line 2)",
+  "answer": "Defective items may be returned within 11 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 11 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-007",
+  "question": "How long does a refund take? (product line 2)",
+  "answer": "Refunds are issued within 11 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 11 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-008",
+  "question": "How long is the warranty? (product line 2)",
+  "answer": "The warranty covers manufacturing faults for 11 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 11 months."
+  ]
+ },
+ {
+  "request_id": "sample-009",
+  "question": "How long is the return window? (product line 3)",
+  "answer": "Returns are accepted within 12 days of purchase.",
+  "context": [
+   "Returns are accepted within 12 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-010",
+  "question": "How long is the return window for defective items? (product line 3)",
+  "answer": "Defective items may be returned within 12 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 12 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-011",
+  "question": "How long does a refund take? (product line 3)",
+  "answer": "Refunds are issued within 12 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 12 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-012",
+  "question": "How long is the warranty? (product line 3)",
+  "answer": "The warranty covers manufacturing faults for 12 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 12 months."
+  ]
+ },
+ {
+  "request_id": "sample-013",
+  "question": "How long is the return window? (product line 4)",
+  "answer": "Returns are accepted within 13 days of purchase.",
+  "context": [
+   "Returns are accepted within 13 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-014",
+  "question": "How long is the return window for defective items? (product line 4)",
+  "answer": "Defective items may be returned within 13 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 13 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-015",
+  "question": "How long does a refund take? (product line 4)",
+  "answer": "Refunds are issued within 13 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 13 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-016",
+  "question": "How long is the warranty? (product line 4)",
+  "answer": "The warranty covers manufacturing faults for 13 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 13 months."
+  ]
+ },
+ {
+  "request_id": "sample-017",
+  "question": "How long is the return window? (product line 5)",
+  "answer": "Returns are accepted within 14 days of purchase.",
+  "context": [
+   "Returns are accepted within 14 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-018",
+  "question": "How long is the return window for defective items? (product line 5)",
+  "answer": "Defective items may be returned within 14 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 14 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-019",
+  "question": "How long does a refund take? (product line 5)",
+  "answer": "Refunds are issued within 14 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 14 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-020",
+  "question": "How long is the warranty? (product line 5)",
+  "answer": "The warranty covers manufacturing faults for 14 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 14 months."
+  ]
+ },
+ {
+  "request_id": "sample-021",
+  "question": "How long is the return window? (product line 6)",
+  "answer": "Returns are accepted within 15 days of purchase.",
+  "context": [
+   "Returns are accepted within 15 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-022",
+  "question": "How long is the return window for defective items? (product line 6)",
+  "answer": "Defective items may be returned within 15 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 15 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-023",
+  "question": "How long does a refund take? (product line 6)",
+  "answer": "Refunds are issued within 15 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 15 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-024",
+  "question": "How long is the warranty? (product line 6)",
+  "answer": "The warranty covers manufacturing faults for 15 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 15 months."
+  ]
+ },
+ {
+  "request_id": "sample-025",
+  "question": "How long is the return window? (product line 7)",
+  "answer": "Returns are accepted within 16 days of purchase.",
+  "context": [
+   "Returns are accepted within 16 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-026",
+  "question": "How long is the return window for defective items? (product line 7)",
+  "answer": "Defective items may be returned within 16 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 16 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-027",
+  "question": "How long does a refund take? (product line 7)",
+  "answer": "Refunds are issued within 16 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 16 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-028",
+  "question": "How long is the warranty? (product line 7)",
+  "answer": "The warranty covers manufacturing faults for 16 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 16 months."
+  ]
+ },
+ {
+  "request_id": "sample-029",
+  "question": "How long is the return window? (product line 8)",
+  "answer": "Returns are accepted within 17 days of purchase.",
+  "context": [
+   "Returns are accepted within 17 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-030",
+  "question": "How long is the return window for defective items? (product line 8)",
+  "answer": "Defective items may be returned within 17 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 17 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-031",
+  "question": "How long does a refund take? (product line 8)",
+  "answer": "Refunds are issued within 17 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 17 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-032",
+  "question": "How long is the warranty? (product line 8)",
+  "answer": "The warranty covers manufacturing faults for 17 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 17 months."
+  ]
+ },
+ {
+  "request_id": "sample-033",
+  "question": "How long is the return window? (product line 9)",
+  "answer": "Returns are accepted within 18 days of purchase.",
+  "context": [
+   "Returns are accepted within 18 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-034",
+  "question": "How long is the return window for defective items? (product line 9)",
+  "answer": "Defective items may be returned within 18 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 18 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-035",
+  "question": "How long does a refund take? (product line 9)",
+  "answer": "Refunds are issued within 18 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 18 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-036",
+  "question": "How long is the warranty? (product line 9)",
+  "answer": "The warranty covers manufacturing faults for 18 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 18 months."
+  ]
+ },
+ {
+  "request_id": "sample-037",
+  "question": "How long is the return window? (product line 10)",
+  "answer": "Returns are accepted within 19 days of purchase.",
+  "context": [
+   "Returns are accepted within 19 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-038",
+  "question": "How long is the return window for defective items? (product line 10)",
+  "answer": "Defective items may be returned within 19 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 19 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-039",
+  "question": "How long does a refund take? (product line 10)",
+  "answer": "Refunds are issued within 19 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 19 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-040",
+  "question": "How long is the warranty? (product line 10)",
+  "answer": "The warranty covers manufacturing faults for 19 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 19 months."
+  ]
+ },
+ {
+  "request_id": "sample-041",
+  "question": "How long is the return window? (product line 11)",
+  "answer": "Returns are accepted within 20 days of purchase.",
+  "context": [
+   "Returns are accepted within 20 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-042",
+  "question": "How long is the return window for defective items? (product line 11)",
+  "answer": "Defective items may be returned within 20 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 20 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-043",
+  "question": "How long does a refund take? (product line 11)",
+  "answer": "Refunds are issued within 20 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 20 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-044",
+  "question": "How long is the warranty? (product line 11)",
+  "answer": "The warranty covers manufacturing faults for 20 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 20 months."
+  ]
+ },
+ {
+  "request_id": "sample-045",
+  "question": "How long is the return window? (product line 12)",
+  "answer": "Returns are accepted within 21 days of purchase.",
+  "context": [
+   "Returns are accepted within 21 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-046",
+  "question": "How long is the return window for defective items? (product line 12)",
+  "answer": "Defective items may be returned within 21 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 21 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-047",
+  "question": "How long does a refund take? (product line 12)",
+  "answer": "Refunds are issued within 21 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 21 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-048",
+  "question": "How long is the warranty? (product line 12)",
+  "answer": "The warranty covers manufacturing faults for 21 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 21 months."
+  ]
+ },
+ {
+  "request_id": "sample-049",
+  "question": "How long is the return window? (product line 13)",
+  "answer": "Returns are accepted within 22 days of purchase.",
+  "context": [
+   "Returns are accepted within 22 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-050",
+  "question": "How long is the return window for defective items? (product line 13)",
+  "answer": "Defective items may be returned within 22 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 22 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-051",
+  "question": "How long does a refund take? (product line 13)",
+  "answer": "Refunds are issued within 22 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 22 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-052",
+  "question": "How long is the warranty? (product line 13)",
+  "answer": "The warranty covers manufacturing faults for 22 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 22 months."
+  ]
+ },
+ {
+  "request_id": "sample-053",
+  "question": "How long is the return window? (product line 14)",
+  "answer": "Returns are accepted within 23 days of purchase.",
+  "context": [
+   "Returns are accepted within 23 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-054",
+  "question": "How long is the return window for defective items? (product line 14)",
+  "answer": "Defective items may be returned within 23 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 23 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-055",
+  "question": "How long does a refund take? (product line 14)",
+  "answer": "Refunds are issued within 23 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 23 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-056",
+  "question": "How long is the warranty? (product line 14)",
+  "answer": "The warranty covers manufacturing faults for 23 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 23 months."
+  ]
+ },
+ {
+  "request_id": "sample-057",
+  "question": "How long is the return window? (product line 15)",
+  "answer": "Returns are accepted within 24 days of purchase.",
+  "context": [
+   "Returns are accepted within 24 days of purchase."
+  ]
+ },
+ {
+  "request_id": "sample-058",
+  "question": "How long is the return window for defective items? (product line 15)",
+  "answer": "Defective items may be returned within 24 days with proof of defect.",
+  "context": [
+   "Defective items may be returned within 24 days with proof of defect."
+  ]
+ },
+ {
+  "request_id": "sample-059",
+  "question": "How long does a refund take? (product line 15)",
+  "answer": "Refunds are issued within 24 business days of receiving the item.",
+  "context": [
+   "Refunds are issued within 24 business days of receiving the item."
+  ]
+ },
+ {
+  "request_id": "sample-060",
+  "question": "How long is the warranty? (product line 15)",
+  "answer": "The warranty covers manufacturing faults for 24 months.",
+  "context": [
+   "The warranty covers manufacturing faults for 24 months."
+  ]
+ }
 ]

@@ -7,29 +7,30 @@ Wire the hallucination detection pipeline from Chapter 2 into a GitHub Actions C
 | File | Description |
 |------|-------------|
 | [`ch03_notebook.ipynb`](ch03_notebook.ipynb) [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/RudrenduPaul/hardening-llm-systems-production/blob/main/ch03-containing-hallucinations-cicd/ch03_notebook.ipynb) | Interactive notebook: run the CI gate locally, sample self-consistency and claim decomposition, replay shadow traffic |
-| [`ch03_scripts.py`](ch03_scripts.py) | `HallucinationCheckGate`, `hash_prompt` / `evaluate_prompt_version`, `PROMPT_BEFORE` / `PROMPT_AFTER` / `EXAMPLES`, `GateConfig` + `HallucinationCIGate`, `SelfConsistencyChecker`, `ClaimDecompositionPipeline`, `ShadowTrafficHarness`, `canary_window_sizing`, GitHub Actions YAML generator |
+| [`ch03_scripts.py`](ch03_scripts.py) | `HallucinationCIGate` + `GateConfig`, `evaluate_prompt_version`, `compare_prompts`, `SelfConsistencyChecker`, `ClaimDecompositionPipeline`, `ShadowTrafficHarness`, `canary_window_sizing` |
+| [`hallucination-gate.yml`](hallucination-gate.yml) | Listing 3.1: copy to `.github/workflows/hallucination-gate.yml` |
+| [`requirements.txt`](requirements.txt) | Dependencies the workflow installs |
+| [`test_ch03_scripts.py`](test_ch03_scripts.py) | Tests for the gate, fail-closed defaults and the statistics |
 
 ## What this chapter builds
 
-- **HallucinationCheckGate** (Listing 3.2): the minimal CI gate: scores a test suite with a pluggable scorer function and calls `sys.exit(1)` when the mean score falls below `threshold`. Distinct from ch02's `HallucinationGate` wrapper (`run(pairs) -> dict`, `exit_code()`); this class doesn't subclass or extend it, it's a separate merge-blocking gate built on top of the same scorer contract.
-- **hash_prompt / evaluate_prompt_version** (section 3.2.1): version-tracks a system prompt by content hash and evaluates it against the golden dataset, returning a pass/fail summary you can diff across prompt versions.
-- **PROMPT_BEFORE / PROMPT_AFTER / EXAMPLES** (Listing 3.3, section 3.2.2): the before/after scope-limited prompt comparison with per-example annotated expected behavior.
-- **GateConfig + HallucinationCIGate** (Listing 3.7): the complete CI/CD gate: configuration management, the re-run policy (scores a fresh sample slice on each attempt and requires `rerun_pass_count` passes out of up to `max_reruns + 1` attempts, so with the defaults one passing run alone does not clear the gate), baseline drift detection (flags a large rate shift as a model/provider-change warning instead of a silent pass or fail), and concurrency-bounded scoring (`_run_once` scores each sample slice on a `ThreadPoolExecutor` sized by `config.concurrency`).
-- **SelfConsistencyChecker** (Listing 3.4): samples N completions for a question, normalizes each response, and takes a majority vote; flags the question when the agreement rate falls below `min_agreement`.
-- **ClaimDecompositionPipeline** (Listing 3.5): decomposes a compound answer into atomic claims and scores each one against retrieved context with a keyword-overlap heuristic (a claim is supported when at least 40% of its tokens appear in the context).
-- **ShadowTrafficHarness** (Listing 3.6): replays a batch of logged production traffic against a candidate configuration, scores both, and returns a `ShadowReport` with a promote/hold/block recommendation (both a human-readable string and a machine-readable `recommendation_code`).
-- **canary_window_sizing** (section 3.6): two-proportion-z-test power analysis that converts a baseline rate, a detectable shift, and total traffic volume into the required sample size and canary window duration in hours.
-- **GitHub Actions YAML generator**: `GITHUB_ACTIONS_YAML` / `print_github_actions_yaml()`, a ready-to-paste workflow matching manuscript Listing 3.1 (PR-to-main only, scoped to `src/`, `prompts/`, and `config/` changes).
+- **HallucinationCIGate** (Listings 3.2 and 3.7): rate-based gate. A sample is flagged at risk 0.50 or higher, and a pass needs the one-sided 95% Wilson upper bound on the flagged rate at or below 0.05. Adds bounded concurrency, best-of-three retries, baseline drift alerts and a JSON report.
+- **evaluate_prompt_version** (section 3.2.1): tags a system prompt by content hash and reports its hallucination rate.
+- **compare_prompts** (Listing 3.3): runs the open and bounded prompts side by side.
+- **SelfConsistencyChecker** (Listing 3.4): majority vote across N completions.
+- **ClaimDecompositionPipeline** (Listing 3.5): splits an answer into claims and checks each with an NLI cross-encoder (`cross-encoder/nli-deberta-v3-base`).
+- **ShadowTrafficHarness** (Listing 3.6): promote, hold or block verdict from replayed traffic.
+- **canary_window_sizing** (section 3.6): sample size and window duration for a canary.
+
+Every class fails closed: missing scorers or callables raise an error unless you pass `allow_mock=True`.
 
 ## Prerequisites
 
 ```bash
-pip install "openai>=1.35.0,<2.0" "scikit-learn>=1.5.0,<2.0" "scipy>=1.13.0,<2.0" "pydantic>=2.7.0,<3.0"
-# For the live deepeval and ragas scorers, use the pinned set at the repo root:
-pip install -r ../requirements.txt -c ../constraints.txt
+pip install -r requirements.txt -c ../constraints.txt
 ```
 
-> **No API key required for the demos**: `SelfConsistencyChecker` and `ClaimDecompositionPipeline` fall back to mock/rule-based generators when `OPENAI_API_KEY` isn't set. `evaluate_prompt_version` uses a mock completion unless you pass `completion_fn`, and `HallucinationCheckGate` / `HallucinationCIGate` use a deterministic mock scorer unless you pass `scorer`. `canary_window_sizing` requires `scipy`.
+The offline demos need no API key. The claim decomposition demo downloads the NLI model on first use. The live `--gate` command needs `OPENAI_API_KEY` and Chapter 2's scorer.
 
 ## Key concepts
 
@@ -44,24 +45,15 @@ pip install -r ../requirements.txt -c ../constraints.txt
 ## Running locally
 
 ```bash
-python ch03_scripts.py               # run every demo
-python ch03_scripts.py --gate        # Listing 3.2 demo
-python ch03_scripts.py --ci-gate     # Listing 3.7 demo: config, re-run policy, baseline drift
-python ch03_scripts.py --consistency # SelfConsistencyChecker demo
-python ch03_scripts.py --claims      # ClaimDecompositionPipeline demo
-python ch03_scripts.py --shadow      # ShadowTrafficHarness demo
-python ch03_scripts.py --prompt-version # prompt version tracking + before/after demo
-python ch03_scripts.py --canary-sizing  # canary window power-analysis demo
-python ch03_scripts.py --gen-yaml    # print the GitHub Actions YAML
-```
-
-`--gate` exits with code 1 when the mean score is below `--threshold`. [`tests/hallucination/test_suite.json`](tests/hallucination/test_suite.json) is a small passing sample for wiring up the workflow; its answers copy the context, so replace it with your own test cases and a production scorer. For chapter 2's `CombinedHallucinationScorer`, where higher means more risk, wrap it in `faithfulness_from_risk`. The generated workflow fails closed when `OPENAI_API_KEY` is missing:
-
-```bash
-python ch03_scripts.py --gate --suite tests/hallucination/test_suite.json
-```
-
-```bash
-cd ch03-containing-hallucinations-cicd
+python ch03_scripts.py                      # all offline demos
+python ch03_scripts.py --gate               # CI gate with Chapter 2's live scorer
+python ch03_scripts.py --gate --allow-mock  # CI gate, offline demo scorer
+python ch03_scripts.py --ci-gate            # retries, baseline drift, report
+python ch03_scripts.py --consistency --claims --shadow
+python ch03_scripts.py --prompt-version --canary-sizing
+python ch03_scripts.py --gen-yaml           # print Listing 3.1
+pytest test_ch03_scripts.py
 jupyter notebook ch03_notebook.ipynb
 ```
+
+`--gate` exits with code 1 when the upper bound exceeds `--max-rate`. [`tests/hallucination/test_suite.json`](tests/hallucination/test_suite.json) is a 60-row sample whose answers copy the context, so replace it with your own cases.

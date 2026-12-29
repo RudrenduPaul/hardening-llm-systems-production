@@ -1,0 +1,17 @@
+# Chapter 3 companion dependencies (Listing 3.1 installs this file).
+# Versions match the repository root requirements.txt.
+deepeval>=0.21.71,<0.22
+sentry-sdk>=2.0,<3.0
+ragas>=0.2.15,<0.3
+datasets>=2.20.0,<4.0
+pyarrow>=17.0,<21.0
+numpy>=1.26.4,<2.0
+langchain==0.3.27
+langchain-openai==0.2.0
+openai>=1.66.0,<2.0
+pydantic>=2.7.0,<3.0
+scipy>=1.13.0,<2.0
+scikit-learn>=1.5.0,<2.0
+sentence-transformers==2.6.0
+torch<2.16
+pytest>=8.2.0,<9.0
