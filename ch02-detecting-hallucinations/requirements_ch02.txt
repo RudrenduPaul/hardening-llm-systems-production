@@ -1,4 +1,4 @@
-# Chapter 2 companion dependencies (Python >=3.9,<3.13)
+# Chapter 2 companion dependencies (Python >=3.10,<3.13)
 # Synchronized with Listings 2.1 through 2.9 in chapter 2 and ch02_scripts.py
 # Install with the repository lock file to get the tested versions:
 #   pip install -r requirements_ch02.txt -c ../constraints.txt   (Python 3.10+)

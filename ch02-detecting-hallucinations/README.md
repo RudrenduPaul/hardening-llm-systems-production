@@ -26,7 +26,7 @@ Build a production hallucination detection pipeline that combines deepeval's `Ha
 
 ```bash
 pip install -r ../requirements.txt
-# or only this chapter, with the tested versions (Python 3.10+; omit -c on 3.9)
+# or only this chapter, with the tested versions (Python 3.10+)
 pip install -r requirements_ch02.txt -c ../constraints.txt
 # optional: live BERTScore (Listing 2.2) and the ROUGE snippet in section 2.4
 pip install "bert-score>=0.3.13,<0.4" "torch>=2.0.0,<3.0" "rouge-score>=0.1.2,<0.2"

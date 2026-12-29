@@ -17,7 +17,7 @@ Implements:
   - Strict Pydantic tool input schema (section 2.3.3)
   - McNemar sample size and Wilson upper bound (section 2.7.1)
 
-Listings 2.1 through 2.9 map to this module. It runs on Python 3.9 through 3.12.
+Listings 2.1 through 2.9 map to this module. It runs on Python 3.10 through 3.12.
 Without the optional packages or OPENAI_API_KEY, the scorers return
 deterministic offline mocks (flagged mock=True). Pass use_mock=True to force
 a mock, or use_mock=False to require the live library.
