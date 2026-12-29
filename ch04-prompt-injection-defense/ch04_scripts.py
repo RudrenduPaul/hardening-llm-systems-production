@@ -1059,12 +1059,15 @@ class InjectionDefensePipeline:
 
         # Step 5: Output filtering
         report = self.output_filter.filter(llm_response_text)
-        return {
-            "status": "allowed",
+        result = {
+            "status": "blocked" if report.blocked else "allowed",
             "output": report.sanitized_output,
             "output_blocked": report.blocked,
             "output_triggers": report.triggers,
         }
+        if report.blocked:
+            result["reason"] = "Output blocked by the exfiltration filter"
+        return result
 
 
 # ---------------------------------------------------------------------------

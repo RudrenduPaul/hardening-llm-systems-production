@@ -340,6 +340,19 @@ def test_pipeline_allows_benign(pipeline):
     assert result['status'] == 'allowed'
 
 
+def test_pipeline_reports_blocked_when_output_filter_trips(read_tool, read_only_token):
+    canary = new_canary_token()
+    pipeline = InjectionDefensePipeline(
+        tools=[read_tool],
+        token=read_only_token,
+        detector=SwappableLayer2Detector(_clean_layer2),
+        output_filter=OutputExfiltrationFilter(canary_token=canary),
+    )
+    result = pipeline.run(f'Summarize ticket {canary}')
+    assert result['status'] == 'blocked' and result['output_blocked'] is True
+    assert canary not in result['output']
+
+
 # --- PermissionSet Tests (section 4.6.1) ---
 
 def test_customer_support_read_within_scope_allowed():
