@@ -1,0 +1,14 @@
+# Chapter 1 Companion Repository Dependencies
+# Hardening LLM Systems in Production (Manning Publications)
+# Synchronized with Listings 1.1 through 1.4 in Ch01_Paul and ch01_scripts.py
+# Python >=3.10,<3.13 required (Listings 1.2, 1.3, and 1.4 use stdlib only)
+
+# Listing 1.1: NIST NVD API v2 and CISA KEV catalog queries
+# requests>=2.33.0 includes CVE-2026-25645 fix and drops Python 3.9
+requests>=2.33.0,<3.0
+
+# Recommended companion CLI for exact package-version lockfile scanning (GHSA/PYSEC/CVE)
+pip-audit>=2.7.0
+
+# Regression and smoke test suite (test_ch01_scripts.py)
+pytest>=8.2.0,<9.0
