@@ -226,17 +226,17 @@ class GateResult:
 
 
 def risk_to_flagged_adapter(
-    chapter2_scorer: Callable[[str, str, list[str]], float],
+    risk_scorer: Callable[[str, str, list[str]], float],
     item_risk_threshold: float = 0.50,
 ) -> Callable[[str, str, list[str]], tuple[float, str]]:
-    """Adapt Chapter 2's CombinedHallucinationScorer (risk in [0, 1]) to the gate.
+    """Adapt a float risk scorer (risk in [0, 1]) to the gate.
 
-    Chapter 2's scorer returns per-sample risk where higher is worse. This
+    The scorer returns per-sample risk where higher is worse. This
     adapter preserves that risk direction and adds a short diagnostic rationale.
     """
 
     def _wrapped(question: str, answer: str, context: list[str]) -> tuple[float, str]:
-        risk = float(chapter2_scorer(question, answer, context))
+        risk = float(risk_scorer(question, answer, context))
         rationale = (
             f"Risk {risk:.2f} >= {item_risk_threshold:.2f} cutoff."
             if risk >= item_risk_threshold
@@ -1119,7 +1119,11 @@ class ShadowTrafficHarness:
 
 
 def chapter2_risk_scorer() -> Callable[[str, str, list[str]], tuple[float, str]]:
-    """Load Chapter 2's CombinedHallucinationScorer; refuse mock scores."""
+    """Load Chapter 2's CombinedHallucinationScorer; refuse mock scores.
+
+    Risk is 1.0 when the Chapter 2 scorer fails the sample and 0.0 when it
+    passes, so both chapters share one definition of a hallucinated sample.
+    """
     if not os.getenv("OPENAI_API_KEY"):
         raise RuntimeError(
             "OPENAI_API_KEY is missing (fail-closed default). Use --allow-mock "
@@ -1132,13 +1136,17 @@ def chapter2_risk_scorer() -> Callable[[str, str, list[str]], tuple[float, str]]
 
     ensemble = CombinedHallucinationScorer()
 
-    def _combined(question: str, answer: str, context: list[str]) -> float:
+    def _verdict(question: str, answer: str, context: list[str]) -> tuple[float, str]:
         result = ensemble.score(question, answer, context)
         if getattr(result, "mock", False):
             raise RuntimeError("Chapter 2 scorer returned a mock result.")
-        return result.combined_score
+        rationale = (
+            f"DeepEval score {result.deepeval_score:.2f}, "
+            f"RAGAS faithfulness {result.ragas_faithfulness:.2f}."
+        )
+        return (0.0 if result.passed else 1.0), rationale
 
-    return risk_to_flagged_adapter(_combined)
+    return _verdict
 
 
 # ---------------------------------------------------------------------------
@@ -1385,7 +1393,7 @@ def _build_cli() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-wilson",
         action="store_true",
-        help="Gate on point estimate instead of one-sided 95% Wilson UCB.",
+        help="Gate on point estimate instead of one-sided 95%% Wilson UCB.",
     )
     parser.add_argument(
         "--allow-mock",

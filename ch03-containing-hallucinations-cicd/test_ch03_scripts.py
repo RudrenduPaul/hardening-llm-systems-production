@@ -7,8 +7,12 @@ from __future__ import annotations
 
 import builtins
 import json
+import os
+import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import ch03_scripts as ch03
@@ -178,6 +182,24 @@ class TestChapter3Suite(unittest.TestCase):
             self.assertIsNotNone(res.drift_alert)
             self.assertIn("do not loosen acceptance threshold", res.drift_alert or "")
             self.assertEqual(gate.config.threshold, 0.05)
+
+    def test_chapter2_scorer_uses_chapter2_verdict(self) -> None:
+        def score(question, answer, context):
+            faithful = 0.7 if question == "bad" else 0.9
+            return types.SimpleNamespace(
+                mock=False,
+                passed=faithful >= 0.8,
+                deepeval_score=0.0,
+                ragas_faithfulness=faithful,
+            )
+
+        fake = types.ModuleType("ch02_scripts")
+        fake.CombinedHallucinationScorer = lambda: types.SimpleNamespace(score=score)
+        with mock.patch.dict(sys.modules, {"ch02_scripts": fake}):
+            with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "test-placeholder"}):
+                scorer = ch03.chapter2_risk_scorer()
+        self.assertEqual(scorer("bad", "a", [])[0], 1.0)
+        self.assertEqual(scorer("good", "a", [])[0], 0.0)
 
     def test_chapter2_risk_adapter_and_pinned_snapshot(self) -> None:
         cfg = ch03.GateConfig()
